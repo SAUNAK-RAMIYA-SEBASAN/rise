@@ -3,23 +3,24 @@
 A terminal Markdown editor and preview, written in Go. One full-width view at a time, switched by an `[ Edit | Preview ]` toggle centered in the top row. Windows is the main target; macOS and Linux builds come from the same code.
 
 - `docs/PLAN.md`: features, layout, build order and checks. Read it before starting a step.
+- `docs/CONTRACT.md`: who owns which files, the API between packages, edge cases, and how agents work together in herdr.
 - `docs/ERRORS.md`: past mistakes and the rules that prevent them (loaded below).
 
-**Status:** planning finished, no code yet. Next: step 1, only once the user says to start. Update this line when a step is finished.
+**Status:** wave 1 (steps 1 to 3) is paused partway. Read `docs/HANDOFF.md` before doing anything, and continue only when the user asks. The lead updates this line when a wave is finished.
 
 @docs/ERRORS.md
 
 ## Working rules
 
+If your prompt gives you a worker role, `docs/CONTRACT.md` applies first: change only the files you own, and report to the lead instead of the user.
+
 - **Never run git commands**, not even read-only ones. When a step is done, give the user the commands to copy, with messages tagged `feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `chore:` or `ci:`.
-- Follow the plan's build order. Don't start the next step until the current one's checks pass and the user agrees.
+- Follow the plan's waves. Don't start the next wave until the current one's checks pass and the user agrees.
 - If a decision changes, update `docs/PLAN.md` in the same piece of work.
 - **Log mistakes.** When something matches the "when to add one" list in `docs/ERRORS.md`, add it right after fixing it, with a regression test if it can have one.
 - The user can only test on Windows. Never claim macOS or Linux works beyond what the build and CI show.
 
 ## Commands
-
-These apply once step 1 has created the Go module.
 
 - Run: `go run . file.md`
 - Check before calling anything done: `gofmt -l .` (must print nothing), `go vet ./...`, `go test ./...`

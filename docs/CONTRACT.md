@@ -1,0 +1,184 @@
+# Agent contract
+
+How several agents build `rise` at once in herdr without breaking each other's work. `docs/PLAN.md` says **what** to build; this file says **who** builds it, against which API, and what counts as done. If the two disagree, stop and ask the lead.
+
+"Must" is a requirement. Your prompt gives you your role name.
+
+## 1. Roles
+
+- **lead**: the main session, in the user's own pane. Owns the shared code, wires everything together, runs the real app, and reports to the user. The only role that talks to the user.
+- **editor**: a worker that owns the Edit view.
+- **preview**: a worker that owns the Preview view.
+- **build**: not an agent. A pane running `scripts/watch.ps1`.
+
+## 2. When to use more than one agent
+
+Split only when **all three** are true:
+
+1. Each part has its own folder, and no file needs two writers.
+2. The API between the parts can be written down before anyone starts.
+3. Each part is big enough to outweigh the cost of briefing, review and merging: roughly 500 lines or more, with its own tests.
+
+If any one is false, one agent does the work. Never add a third worker: the lead has to review and merge everything, and becomes the bottleneck.
+
+- **Wave 1 (plan steps 1, 2, 3): lead + 2 workers.** Editing and Markdown rendering are the two largest parts, share nothing but `internal/term`, and need different knowledge. Step 1 is small and both views depend on it, so the lead does it alone.
+- **Wave 2 (step 4): lead + 2 workers.** `editor` does highlighting, list continuation and find/replace. `preview` does the outline data. Tabs, file lists, palette and config all change `internal/app`, so the lead keeps them.
+- **Wave 3 (step 5): one agent, the lead.** Recovery, disk changes and auto-save all share the same save path. Splitting it risks losing the user's text.
+- **Wave 4 (step 6): one agent, `preview`.** Images and block math both change the renderer.
+- **Wave 5 (step 7): one agent, the lead.** Many small changes across shared files.
+
+A wave starts only when the previous one's checks pass and the user agrees. Before each new wave, the lead adds its API to this file.
+
+## 3. File ownership
+
+Only the owner may create, change or delete a file. Everyone may read everything.
+
+- **editor:** `internal/editor/**`
+- **preview:** `internal/preview/**`
+- **lead:** everything else, including `main.go`, `go.mod`, `go.sum`, `internal/term`, `internal/fileio`, `internal/platform`, `internal/app`, `scripts`, `.github`, `docs`, `CLAUDE.md`
+- **Reports:** each worker also writes `.agents/<role>-*.md`. That folder is not committed.
+
+Why these lines: each folder is one Go package, so an unfinished edit in one cannot stop the other's tests from compiling.
+
+## 4. Rules for workers
+
+- Read `CLAUDE.md`, this file, then `internal/term/term.go`, before writing code.
+- Never run git. There are no branches or worktrees: everyone shares this one folder.
+- Never run `go mod tidy`, `go get`, or anything else that changes `go.mod`. Every module you may use is already there. Need another? Ask (section 9).
+- Run `gofmt`, `go vet` and `go test` only on your own package. The whole repo may be broken at times; the build pane watches it.
+- Do not import `internal/app`, `internal/fileio`, `internal/platform` or the other worker's package.
+- The exported API in section 5 is fixed. Adding unexported code is free; changing or adding exported names needs the lead.
+- Do not read files outside the project; it stops you at a permission prompt. For library code use `go doc`, or `go doc -src` to see the implementation.
+- Do not weaken, skip or delete a test to make it pass.
+- Do not start subagents, or build features from a later wave.
+- Leave no placeholder that looks finished. If something is missing, say so in your report.
+
+## 5. API
+
+Both views draw exactly the size they are given: `View()` returns `height` lines joined by `\n`, with no trailing newline, each exactly `width` cells. This holds for every size, including 0 and 1. Mouse coordinates arrive relative to the view's own top-left cell. The last column is the scrollbar, from `term.Scrollbar`. Line numbers in the API are 0-based lines of the full source text, frontmatter included; a line ends at `\n`.
+
+### `internal/term` (lead, finished)
+
+`Safe`, `SafeRune`, `Clusters`, `Fit`, `Theme`, `NewTheme`, `Scrollbar`. Use these; do not reimplement them.
+
+### `internal/editor`
+
+```go
+type Position struct{ Line, Col int } // 0-based; Col counts clusters before the caret
+
+func New(text string, theme term.Theme) *Editor
+func (e *Editor) SetSize(width, height int)
+func (e *Editor) Update(msg tea.Msg) tea.Cmd // KeyPressMsg, PasteMsg, Mouse*Msg
+func (e *Editor) View() string
+func (e *Editor) Cursor() (x, y int, visible bool) // for the real terminal cursor
+
+func (e *Editor) Text() string        // exact text, original line endings included
+func (e *Editor) Version() uint64     // changes on every text change, including undo
+func (e *Editor) Dirty() bool         // text differs from the last saved state
+func (e *Editor) MarkSaved(v uint64)  // version v was written; later edits stay dirty
+
+func (e *Editor) Position() Position
+func (e *Editor) LineCount() int
+func (e *Editor) TopLine() int
+func (e *Editor) ScrollToLine(line int) // puts line at the top; clamps
+
+func (e *Editor) SelectedText() string  // "" when nothing is selected
+func (e *Editor) DeleteSelection()      // one undo step
+func (e *Editor) Insert(text string)    // replaces the selection; one undo step
+```
+
+Keys the editor handles: arrows, `home`, `end`, `pgup`, `pgdown`, `ctrl+home`, `ctrl+end`, `ctrl+left`, `ctrl+right`, all of those with `shift` to select, `ctrl+a`, `ctrl+z`, `ctrl+y`, `enter`, `tab` (spaces to the next tab stop), `backspace`, `delete`, `ctrl+backspace`, `ctrl+delete`, and typed text. Mouse: click, drag to select, double-click a word, wheel.
+
+Keys the editor never sees, because the lead handles them first: `ctrl+s`, `ctrl+q`, `ctrl+e`, `ctrl+c`, `ctrl+x`, `ctrl+v`, `f1`. The clipboard belongs to the lead, through `SelectedText`, `DeleteSelection` and `Insert`.
+
+### `internal/preview`
+
+```go
+type OpenLinkMsg struct{ URL string } // the raw target; the lead decides whether it is safe
+
+type Options struct {
+	Width int // from Preview.ContentWidth
+	Theme term.Theme
+}
+
+func NewCache() *Cache // rendered blocks; safe for concurrent use; bounded in size
+
+// Render has no side effects besides the cache, runs in a tea.Cmd, and stops soon after ctx ends.
+func Render(ctx context.Context, src string, opt Options, cache *Cache) (*Document, error)
+func Plain(src string, width int) string // for --print: no escape codes, no centering
+
+func New(theme term.Theme) *Preview
+func (p *Preview) SetSize(width, height int)
+func (p *Preview) ContentWidth() int
+func (p *Preview) SetDocument(d *Document) // keeps the current source line at the top
+func (p *Preview) Update(msg tea.Msg) tea.Cmd
+func (p *Preview) View() string
+func (p *Preview) TopLine() int          // source line of the first visible row
+func (p *Preview) ScrollToLine(line int) // nearest block at or before line; clamps
+```
+
+A `*Document` never changes after `Render` returns it. Keys: `up`, `down`, `pgup`, `pgdown`, `space`, `home`, `end`, `tab` and `shift+tab` to move between links, `enter` to open one. Mouse: wheel, and click on a link. `?` and `f1` go to the lead.
+
+## 6. Edge cases that must work and be tested
+
+**Both views**
+- Width and height of 0, 1 and 2; a resize while selecting or scrolled to the end.
+- Empty text; no final newline; `\r\n`; mixed endings; a lone `\r` in the middle of a line.
+- Tabs, CJK, joined emoji, combining accents, invalid UTF-8, one line of 1 MB.
+- Escape codes, C0, C1 and bidirectional override characters never reach `View()` output raw. Test with a file that contains all of them.
+- A wide character that does not fit in the last column moves to the next row. If the view is narrower than the character, still make progress; never loop forever.
+
+**editor**
+- `Text()` returns exactly what `New` received when nothing was edited. An edit changes only the endings of the lines it touches.
+- New lines use the ending most common in the file, or `\n` if there is none. Text pasted with other endings is converted to it.
+- Backspace at the start of a line joins lines and removes the whole `\r\n`. The caret never lands inside a `\r\n` or a cluster.
+- Undo groups typing into words; a paste or a selection delete is one step; typing after an undo clears redo. Undoing back to the saved text makes `Dirty()` false, but not if the saved state was discarded by a new edit.
+- `MarkSaved(v)` with an older `v` than the current one leaves the editor dirty.
+- Moving up and down across wrapped rows keeps the desired column. The caret at a wrap point has one defined place.
+- Wrapped list and quote lines get a hanging indent, dropped when it would use more than half the width.
+- **25 MB:** a key press plus `View()` averages under 16 ms, measured by a benchmark with the caret in the middle. Do not wrap or copy the whole text on each key.
+
+**preview**
+- Every feature in step 3 of the plan has a test.
+- Frontmatter counts only when `---` is the very first line and is closed; otherwise it is ordinary Markdown. Later source lines stay correct.
+- HTML, inline or block, appears as text. Images appear as alt text plus the target, and nothing is read from disk or the network.
+- Link text and target are both sanitized. The target is shown when it differs from the text, so a link cannot hide where it goes.
+- Tables wider than the view shrink their columns and wrap cells. A table with more columns than fit falls back to one `header: value` line per cell.
+- Nesting of 100 levels of quotes or lists does not crash, and indentation stops growing before the text has no room.
+- Unsupported or unclosed math shows its source. `$5 and $10` is not math. Nothing inside code is changed.
+- A repeated or undefined footnote does not crash.
+- The same block rendered twice at the same width comes from the cache; a different width does not.
+- Report the time and memory `Render` takes for a 25 MB file, whatever they are.
+
+## 7. Definition of done, for a worker
+
+1. The API in section 5 is complete and every edge case in section 6 for your package has a test.
+2. `gofmt -l internal/<yours>` prints nothing, and `go vet` and `go test` pass for your package.
+3. `.agents/<role>-report.md` says what works, what does not, what you could not check, what you left out, and the measured numbers.
+4. Your last message is one line: `DONE <role>`, or `BLOCKED <role>: <reason>`.
+
+## 8. Review
+
+1. When both workers are done, they swap: `editor` reviews `internal/preview`, and `preview` reviews `internal/editor`. Nobody reviews their own code. Reviewers also read the lead's code: `editor` takes `internal/fileio` and `internal/platform`, `preview` takes `internal/app` and `main.go`.
+2. Reviewers change nothing. They write `.agents/<role>-review.md`, worst finding first. Each finding needs the file and line, the exact input that triggers it, and what goes wrong. To prove one, use a throwaway test under `.agents/`, never in the other package. No style opinions.
+3. The lead checks each finding and sends confirmed ones to the **owner**, who fixes it and adds a regression test. Rejected findings are listed in the final report with the reason.
+4. One more pass covers only the fixes. Anything still open after two rounds goes to the user instead of a third round.
+5. The lead then tests the real program in its own pane: open, type, save, toggle, resize, and open a hostile file. Passing unit tests do not replace this.
+
+## 9. When things go wrong
+
+- **The API is wrong or unclear:** the worker stops that part, writes the question in `.agents/<role>-question.md`, continues with whatever does not depend on it, and ends with `BLOCKED`. The lead answers by changing this file first, then telling **both** workers.
+- **You need a change in a file you do not own:** ask the same way. Do not work around it with a copy.
+- **The build pane is red:** the owner of the failing package fixes it. Failures in the other package are not yours.
+- **A worker waits at a permission prompt:** the lead reads it. The lead may approve go commands and edits inside that worker's own folder; anything else goes to the user.
+- **A worker crashes, stalls or runs out of context:** the lead reads the pane first, then starts a replacement in the same pane with the same role. It continues from the files on disk. Never run two agents with the same role.
+- **A prompt times out:** that does not prove it was not delivered. Read the pane before sending it again.
+- **Someone changed a file they do not own:** the owner decides whether to keep it. There may be no commit to restore from, so never overwrite it blindly.
+
+## 10. Running it in herdr (lead only)
+
+- Create panes with `herdr pane split ... --no-focus` and read each pane ID from the JSON reply.
+- Workers: `herdr agent start <role> --kind claude --pane <id>`, with edits allowed in the project, go commands allowed, and git denied. Never use a mode that skips all permission checks.
+- Build pane: `herdr pane run <id> "powershell -NoProfile -File scripts/watch.ps1"`.
+- `idle` or `done` is not proof of completion. Check for the `DONE` line, the report file, and passing tests.
+- Close only panes the lead created, and only after saving what they reported.

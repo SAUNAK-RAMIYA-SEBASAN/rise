@@ -16,6 +16,12 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2026-12-26: Treated an idle worker as a finished one
+- Happened: `herdr agent wait` returned while a worker was only at a permission prompt, and later while its tests ran in the background.
+- Cause: `idle` and `blocked` both end the wait, and neither means the work is done.
+- Rule: wait for the worker's report file, and check for `blocked` along the way.
+- Guard: none
+
 ## 2026-12-25: Python crashed printing Unicode on Windows
 - Happened: a script updated a file, then failed with `UnicodeEncodeError` when printing it, so a successful write looked like a failure.
 - Cause: Python's console output here defaults to cp1252, which lacks characters such as `₂`.

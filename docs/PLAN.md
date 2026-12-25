@@ -78,6 +78,12 @@ Step 1 is groundwork; from step 2 on, each step ends with a usable app. The next
 - Step 3: hostile files (HTML, escape codes, unsafe links) do nothing. Step 5: kill the app and recover the text.
 - Step 6: oversized, corrupt and network-path images are refused.
 
+## Who builds it
+Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, APIs, edge cases, review).
+- **Wave 1, steps 1 to 3:** lead plus two workers, one for the editor and one for Preview. They are the two biggest parts and share almost nothing. This wave ends with a usable app, so steps 1 to 3 are checked together.
+- **Wave 2, step 4:** lead plus the same two workers.
+- **Waves 3 to 5, steps 5, 6 and 7:** one agent each, because the work sits in the same files.
+
 ## Decisions
 - **Shortcuts:** standard keys, no Vim mode: `Ctrl+S` save, `Ctrl+F` find, `Ctrl+Z`/`Ctrl+Y` undo/redo, `Ctrl+C`/`Ctrl+X`/`Ctrl+V` clipboard, `Ctrl+Q` quit. These work in terminals; where one reserves a key (such as `Ctrl+Tab`), we pick another and list it in the keymap help.
 - **Git:** the project goes on GitHub, and you run every git command. At the end of each step I give you the commands to copy, with messages tagged `feat:`, `fix:`, `docs:`, `test:`, `chore:` and so on. I never run git myself.
