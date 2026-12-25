@@ -1,0 +1,6 @@
+/.agents/
+/rise
+/rise.exe
+/dist/
+*.test
+*.prof
