@@ -5,6 +5,7 @@
 package term
 
 import (
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -129,6 +130,10 @@ type Theme struct {
 	Heading, Strong, Emphasis, Strike   lipgloss.Style
 	Code, Quote, Link, LinkFocus, Mark  lipgloss.Style
 	Math, Rule, ScrollTrack, ScrollGrip lipgloss.Style
+	LineNumber, LineNumberCurrent       lipgloss.Style
+	Match                               lipgloss.Style // a search result that is not selected
+	// Source code inside code blocks. Anything else uses Code.
+	Keyword, String, Comment, Number, Function, Type lipgloss.Style
 }
 
 // NewTheme returns the theme.
@@ -155,7 +160,46 @@ func NewTheme() Theme {
 		Rule:        s().Faint(true),
 		ScrollTrack: s().Faint(true),
 		ScrollGrip:  s(),
+
+		LineNumber:        s().Faint(true),
+		LineNumberCurrent: s().Bold(true),
+		Match:             s().Foreground(lipgloss.Yellow).Underline(true),
+
+		Keyword:  s().Foreground(lipgloss.Magenta),
+		String:   s().Foreground(lipgloss.Yellow),
+		Comment:  s().Faint(true).Italic(true),
+		Number:   s().Foreground(lipgloss.Cyan),
+		Function: s().Foreground(lipgloss.Blue),
+		Type:     s().Foreground(lipgloss.Red),
 	}
+}
+
+// GutterWidth returns the cells the line-number column takes in a view of the
+// given width, for a text of that many lines. It is 0 when the view is too
+// narrow to spare them. Both views use it, so the text starts at one column.
+func GutterWidth(lines, width int) int {
+	n := max(3, len(strconv.Itoa(max(lines, 1)))) + 2
+	if width < n+20 {
+		return 0
+	}
+	return n
+}
+
+// Gutter draws one row of the column. line is 0-based; a negative line leaves
+// the row blank, as on the continuation rows of a wrapped line.
+func Gutter(t Theme, width, line int, current bool) string {
+	if width <= 0 {
+		return ""
+	}
+	if line < 0 {
+		return strings.Repeat(" ", width)
+	}
+	style := t.LineNumber
+	if current {
+		style = t.LineNumberCurrent
+	}
+	num := strconv.Itoa(line + 1)
+	return Fit(strings.Repeat(" ", max(0, width-1-len(num)))+style.Render(num), width)
 }
 
 // Scrollbar returns the character for each of height rows, already styled.

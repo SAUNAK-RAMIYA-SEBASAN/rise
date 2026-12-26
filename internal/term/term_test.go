@@ -98,6 +98,25 @@ func TestFit(t *testing.T) {
 	}
 }
 
+func TestGutter(t *testing.T) {
+	th := NewTheme()
+	for _, lines := range []int{0, 1, 999, 1000, 5_000_000} {
+		for _, view := range []int{0, 1, 24, 25, 80} {
+			w := GutterWidth(lines, view)
+			if w > 0 && view-w < 20 {
+				t.Errorf("%d lines leave %d of %d cells", lines, view-w, view)
+			}
+			for _, line := range []int{-1, 0, lines - 1} {
+				for _, current := range []bool{false, true} {
+					if got := lipgloss.Width(Gutter(th, w, line, current)); got != w {
+						t.Errorf("gutter for line %d is %d wide, want %d", line, got, w)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestScrollbar(t *testing.T) {
 	th := NewTheme()
 	bottom := Scrollbar(th, 10, 1000, 990)

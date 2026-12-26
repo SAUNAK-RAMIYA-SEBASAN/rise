@@ -42,3 +42,6 @@ func WriteClipboard(string) error { return ErrUnsupported }
 
 // ClipboardSequence is always 0 here.
 func ClipboardSequence() uint32 { return 0 }
+
+// SamePath reports whether two absolute paths name the same file.
+func SamePath(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }

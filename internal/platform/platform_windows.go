@@ -3,7 +3,9 @@ package platform
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -140,3 +142,6 @@ func ClipboardSequence() uint32 {
 	n, _, _ := clipboardSeq.Call()
 	return uint32(n)
 }
+
+// SamePath reports whether two absolute paths name the same file.
+func SamePath(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }

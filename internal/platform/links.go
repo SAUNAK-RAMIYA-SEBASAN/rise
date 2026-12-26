@@ -57,6 +57,15 @@ func escape(s string) string {
 	return b.String()
 }
 
+// IsTextName reports whether a file name looks like Markdown or plain text.
+func IsTextName(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".md", ".markdown", ".mdown", ".mkd", ".txt":
+		return true
+	}
+	return false
+}
+
 // LocalFile resolves a relative link found in a file inside dir. It accepts
 // only existing Markdown and text files, and never touches the network.
 func LocalFile(dir, target string) (string, error) {
@@ -80,9 +89,7 @@ func LocalFile(dir, target string) (string, error) {
 			return "", ErrUnsafeLink
 		}
 	}
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".md", ".markdown", ".mdown", ".mkd", ".txt":
-	default:
+	if !IsTextName(name) {
 		return "", ErrUnsafeLink
 	}
 	// Refuse symbolic links and junctions on the way: they could lead to
@@ -117,4 +124,18 @@ func OpenURL(target string) error {
 		return ErrUnsafeLink
 	}
 	return openURL(safe)
+}
+
+// SameFile reports whether two paths lead to one file, also through links. It
+// reads the disk.
+func SameFile(a, b string) bool {
+	if SamePath(a, b) {
+		return true
+	}
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
 }

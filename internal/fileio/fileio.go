@@ -19,7 +19,7 @@ import (
 )
 
 // MaxSize is the largest file that will be read or written.
-const MaxSize = 25 << 20
+const MaxSize = 10 << 20
 
 // Encoding is how a file's text is stored.
 type Encoding int
@@ -190,7 +190,7 @@ func save(path, text string, format Format, create bool, replace func(tmp, dst s
 	if len(data) > MaxSize {
 		return ErrTooLarge // it could not be opened again
 	}
-	mode := fs.FileMode(0o644)
+	mode, existed := fs.FileMode(0o644), false
 	// Write to what a symbolic link points at instead of replacing the link.
 	target, err := filepath.EvalSymlinks(path)
 	switch {
@@ -214,7 +214,7 @@ func save(path, text string, format Format, create bool, replace func(tmp, dst s
 		if info.Mode().Perm()&0o200 == 0 {
 			return fmt.Errorf("file is read-only: %s", path)
 		}
-		mode = info.Mode().Perm()
+		mode, existed = info.Mode().Perm(), true
 	}
 
 	f, err := os.CreateTemp(filepath.Dir(target), ".rise-*.tmp")
@@ -253,7 +253,7 @@ func save(path, text string, format Format, create bool, replace func(tmp, dst s
 	}
 	if err = replace(tmp, target); err != nil {
 		// If the original is gone, the temporary file is the only copy left.
-		if _, serr := os.Stat(target); errors.Is(serr, fs.ErrNotExist) {
+		if _, serr := os.Stat(target); existed && errors.Is(serr, fs.ErrNotExist) {
 			keep = true
 			return fmt.Errorf("%w; your text is in %s", err, tmp)
 		}
