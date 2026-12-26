@@ -113,6 +113,9 @@ func (p *Preview) SetDocument(d *Document) {
 		}
 	}
 	p.doc, p.styles = d, nil
+	if d != nil {
+		d.forgetPictures() // some may have arrived while it was rendered
+	}
 	if d == nil {
 		p.top, p.focus = place{}, noFocus
 		return

@@ -32,6 +32,8 @@ type atom struct {
 	// group is set when a script on s would seem to belong to only its last
 	// part, as in {2^3}^2 or {ab}^2.
 	group bool
+	// limits is set when scripts belong above and below s, as with a sum.
+	limits bool
 }
 
 const maxMathDepth = 20
@@ -40,6 +42,9 @@ type mathParser struct {
 	s     string
 	pos   int
 	depth int
+
+	tall  bool // draw over several rows; see mathblock.go
+	boxes []box
 }
 
 // mathText converts a formula without its dollar signs.
@@ -72,9 +77,14 @@ func (p *mathParser) list(end byte) ([]atom, bool) {
 	for {
 		p.skipSpace()
 		if p.pos >= len(p.s) {
-			return out, end == 0
+			return out, end == 0 || end == 'C'
 		}
 		c := p.s[p.pos]
+		if p.tall {
+			if t := p.ending(); t != "" {
+				return out, end == 'R' && t == `\right` || end == 'C' && t != `\right`
+			}
+		}
 		if c == '}' {
 			p.pos++
 			return out, end == '}'
@@ -98,6 +108,9 @@ func (p *mathParser) scripts(base *atom) bool {
 	if k := base.kind; k == operator || k == comma || k == opening || k == spacing {
 		return false
 	}
+	if p.tall && (base.limits || hasBox(base.s)) {
+		return p.tallScripts(base)
+	}
 	if base.wrapped != "" {
 		base.s, base.wrapped = "("+base.s+")", ""
 	} else if base.group {
@@ -116,33 +129,46 @@ func (p *mathParser) scripts(base *atom) bool {
 		}
 		up, down = up || !sub, down || sub
 		p.pos++
-		arg, ok := p.arg()
+		_, small, ok := p.script(sub)
 		if !ok {
 			return false
 		}
-		switch s := strings.TrimSpace(joinAtoms(arg)); {
-		case s == "":
-			return false
-		case !sub && s == "∘":
-			base.s += "°"
-		case !sub && s == "′":
-			base.s += s
-		default:
-			tight := s
-			for _, a := range arg {
-				if a.kind == function || a.kind == spacing || a.kind == ordinary && strings.Contains(a.s, " ") {
-					tight = "" // here a space separates words, so it must stay
-				}
-			}
-			if tight != "" {
-				tight = script(strings.ReplaceAll(s, " ", ""), sub)
-			}
-			if tight == "" || strings.HasSuffix(tight, ")") {
-				tight = map[bool]string{false: "^(", true: "_("}[sub] + s + ")"
-			}
-			base.s += tight
+		base.s += small
+	}
+}
+
+// script parses what follows a ^ or _. It returns it as it is, and raised or
+// lowered. A script always stays on one row.
+func (p *mathParser) script(sub bool) (plain, small string, ok bool) {
+	tall := p.tall
+	p.tall = false
+	arg, ok := p.arg()
+	p.tall = tall
+	if !ok {
+		return "", "", false
+	}
+	s := strings.TrimSpace(joinAtoms(arg))
+	switch {
+	case s == "":
+		return "", "", false
+	case !sub && s == "∘":
+		return s, "°", true
+	case !sub && s == "′":
+		return s, s, true
+	}
+	small = s
+	for _, a := range arg {
+		if a.kind == function || a.kind == spacing || a.kind == ordinary && strings.Contains(a.s, " ") {
+			small = "" // here a space separates words, so it must stay
 		}
 	}
+	if small != "" {
+		small = script(strings.ReplaceAll(s, " ", ""), sub)
+	}
+	if small == "" || strings.HasSuffix(small, ")") {
+		small = map[bool]string{false: "^(", true: "_("}[sub] + s + ")"
+	}
+	return s, small, true
 }
 
 // arg parses a braced group or a single token.
@@ -252,18 +278,23 @@ func (p *mathParser) command() (atom, bool) {
 		return atom{s: s, kind: operator}, true
 	}
 	if s, ok := mathBig[name]; ok {
-		return atom{s: s, kind: function}, true
+		return atom{s: s, kind: function, limits: true}, true
 	}
 	if strings.Contains(mathFunctions, " "+name+" ") {
-		return atom{s: name, kind: function}, true
+		return atom{s: name, kind: function, limits: strings.Contains(mathLimits, " "+name+" ")}, true
 	}
 	if mark, ok := mathAccents[name]; ok {
 		arg, ok := p.arg()
 		s := joinAtoms(arg)
-		if !ok || utf8.RuneCountInString(s) != 1 {
+		if !ok || utf8.RuneCountInString(s) != 1 || hasBox(s) {
 			return atom{}, false
 		}
 		return atom{s: s + mark}, true
+	}
+	if p.tall {
+		if a, ok, known := p.tallCommand(name); known {
+			return a, ok
+		}
 	}
 	switch name {
 	case "quad", "qquad":
@@ -328,21 +359,24 @@ func (p *mathParser) word() (string, bool) {
 }
 
 func (p *mathParser) root() (atom, bool) {
-	sign := "√"
+	sign, small := "√", ""
 	p.skipSpace()
 	if p.pos < len(p.s) && p.s[p.pos] == '[' {
 		n := strings.IndexByte(p.s[p.pos:], ']')
 		if n < 0 {
 			return atom{}, false
 		}
-		switch strings.TrimSpace(p.s[p.pos+1 : p.pos+n]) {
+		switch index := strings.TrimSpace(p.s[p.pos+1 : p.pos+n]); index {
 		case "2":
 		case "3":
 			sign = "∛"
 		case "4":
 			sign = "∜"
 		default:
-			return atom{}, false
+			small = script(index, false)
+			if !p.tall || index == "" || strings.HasSuffix(small, ")") {
+				return atom{}, false
+			}
 		}
 		p.pos += n + 1
 	}
@@ -350,6 +384,9 @@ func (p *mathParser) root() (atom, bool) {
 	s := strings.TrimSpace(joinAtoms(arg))
 	if !ok || s == "" {
 		return atom{}, false
+	}
+	if hasBox(s) || small != "" { // next to 2, a small 5 would read as a power
+		return p.put(radical(small, sign, p.draw(s))), true
 	}
 	long := sign + "(" + s + ")"
 	if len(arg) == 1 && arg[0].kind == ordinary && isSimple(s) {
@@ -471,6 +508,9 @@ func script(s string, sub bool) string {
 const mathFunctions = " sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh " +
 	"log ln lg exp lim max min sup inf det dim ker deg gcd arg Pr "
 
+// mathLimits have their scripts above and below in a block.
+const mathLimits = " lim max min sup inf "
+
 var mathAccents = map[string]string{
 	"hat": "\u0302", "bar": "\u0304", "vec": "\u20d7", "dot": "\u0307", "ddot": "\u0308", "tilde": "\u0303",
 }
@@ -491,7 +531,7 @@ var mathSymbols = map[string]string{
 	"infty": "∞", "partial": "∂", "nabla": "∇", "forall": "∀", "exists": "∃", "nexists": "∄",
 	"emptyset": "∅", "varnothing": "∅", "hbar": "ℏ", "ell": "ℓ", "Re": "ℜ", "Im": "ℑ",
 	"aleph": "ℵ", "angle": "∠", "degree": "°", "prime": "′", "neg": "¬", "lnot": "¬",
-	"ldots": "…", "dots": "…", "cdots": "⋯", "top": "⊤", "bot": "⊥", "triangle": "△",
+	"ldots": "…", "dots": "…", "cdots": "⋯", "vdots": "⋮", "ddots": "⋱", "top": "⊤", "bot": "⊥", "triangle": "△",
 }
 
 var mathOperators = map[string]string{

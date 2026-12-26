@@ -50,6 +50,7 @@ type row struct {
 	w     int32
 	line  int32
 	code  int32 // for code to color, index into block.langs plus one
+	pic   int32 // for a picture, index into block.pics plus one; it is the end of the row
 	num   bool
 	cont  bool // continues the source line of the row above; set by hardWrap
 }

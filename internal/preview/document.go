@@ -13,6 +13,7 @@ import (
 	east "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/util"
 
+	"rise/internal/picture"
 	"rise/internal/term"
 )
 
@@ -172,6 +173,7 @@ type Document struct {
 	width     int // cells available to text
 	plain     bool
 	highlight bool
+	pictures  *picture.Source
 	sections  []section
 	main      int   // sections[:main] are in source order; footnotes follow
 	live      []int // sections that are laid out and not pinned
@@ -209,7 +211,7 @@ func render(ctx context.Context, src string, opt Options, cache *Cache, target i
 		ix = buildIndex(ctx, src, target)
 		cache.put(ix)
 	}
-	d := &Document{theme: opt.Theme, ix: ix, full: max(opt.Width, 1), plain: emit != nil, highlight: opt.Highlight}
+	d := &Document{theme: opt.Theme, ix: ix, full: max(opt.Width, 1), plain: emit != nil, highlight: opt.Highlight, pictures: opt.Pictures}
 	d.width = d.full
 	if !d.plain {
 		text := opt.MaxText
@@ -306,6 +308,7 @@ func (d *Document) prepare(ctx context.Context, emit func(*laid)) {
 // parts they are in, so that each part is parsed only once.
 func (d *Document) notes(r *layout, g *guard) []placed {
 	ix := d.ix
+	r.source = nil // footnotes and heavy parts are never laid out again
 	out := make([]placed, len(ix.order))
 	var starts []stretch
 	for _, i := range ix.order {
@@ -345,6 +348,10 @@ func (d *Document) notes(r *layout, g *guard) []placed {
 // fill lays out a section.
 func (d *Document) fill(r *layout, g *guard, s *section) *laid {
 	ix, l := d.ix, &laid{gap: s.gap, items: s.item > 0}
+	r.source = d.pictures
+	if s.heavy {
+		r.source = nil
+	}
 	if s.kind == sectionFront {
 		b := &block{left: int32(d.margin())}
 		front := strings.TrimPrefix(string(ix.src[:len(ix.src)-len(ix.body)]), "\ufeff")

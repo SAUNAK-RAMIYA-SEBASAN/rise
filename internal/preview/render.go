@@ -19,6 +19,7 @@ import (
 	east "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
 
+	"rise/internal/picture"
 	"rise/internal/term"
 )
 
@@ -44,8 +45,9 @@ const stopNote = "[Preview stops here: showing the rest would take too much memo
 type Options struct {
 	Width     int // from Preview.ContentWidth
 	Theme     term.Theme
-	MaxText   int  // widest text column; 0 means 100
-	Highlight bool // color code blocks
+	MaxText   int             // widest text column; 0 means 100
+	Highlight bool            // color code blocks
+	Pictures  *picture.Source // nil shows the text of images only
 }
 
 type link struct {
@@ -53,11 +55,21 @@ type link struct {
 	row int32 // first row that shows it, relative to the block
 }
 
+// pic is an image that is not part of a line of text.
+type pic struct {
+	target     string
+	known      picture.Picture // what the layout is based on, without the pixels
+	loaded     bool            // false if nothing was known
+	cols, rows int32           // 0 if it is shown as text
+	row        int32           // its first row, relative to the block
+}
+
 // block is one rendered top-level block, or some items of a long list.
 type block struct {
 	rows  []row
 	links []link
 	langs []string // languages of the code blocks to color
+	pics  []pic    // the images that stand on their own
 	left  int32    // cells before the block, to center it
 	peak  int      // the most it took of the output budget
 }
@@ -97,10 +109,12 @@ type layout struct {
 
 	digits int // width of the numbers of the next list, if known
 
-	base  int      // line where the current top-level block starts
-	links []string // targets in the current top-level block
-	langs []string // see block
-	rule  string   // the last horizontal rule drawn, since many are the same
+	base   int             // line where the current top-level block starts
+	links  []string        // targets in the current top-level block
+	langs  []string        // see block
+	pics   []pic           // see block
+	source *picture.Source // where pictures come from; nil for text only
+	rule   string          // the last horizontal rule drawn, since many are the same
 
 	// The output budget; see budgetBase.
 	limit, cost int
@@ -175,7 +189,7 @@ func (r *layout) lineOf(n ast.Node, fallback int32) int32 {
 
 // top renders a top-level block and decides where it sits horizontally.
 func (r *layout) top(n ast.Node, line, margin int) *block {
-	r.base, r.links, r.langs = line, nil, nil
+	r.base, r.links, r.langs, r.pics = line, nil, nil, nil
 	before := r.cost
 	r.held, r.peak, r.need = 0, before, before
 	b := &block{left: int32(margin)}
@@ -192,7 +206,12 @@ func (r *layout) top(n ast.Node, line, margin int) *block {
 	default:
 		b.rows = r.block(n, r.width, 0)
 	}
-	b.langs = r.langs
+	b.langs, b.pics = r.langs, r.pics
+	for y := len(b.rows) - 1; y >= 0 && len(b.pics) > 0; y-- {
+		if i := b.rows[y].pic; i > 0 {
+			b.pics[i-1].row = int32(y)
+		}
+	}
 	b.finish(r.links)
 	b.peak = max(r.peak, r.need) - before
 	return b
@@ -276,6 +295,9 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 	}
 	if c := n.FirstChild(); c != nil && c.Type() == ast.TypeBlock {
 		return r.blocks(n, width, false, depth+1)
+	}
+	if rows, ok := r.pictures(n, width, line); ok {
+		return rows
 	}
 	return r.wrapRuns(r.inline(n, 0, line), width)
 }
@@ -390,6 +412,21 @@ func (r *layout) mathBlock(n *mathBlock, width int, line int32) []row {
 	src := bytes.TrimSpace(n.Lines().Value(r.src))
 	inner := bytes.TrimSuffix(bytes.TrimPrefix(src, dollars), dollars)
 	out, ok := mathText(string(inner))
+	if tall, drawn := mathRows(string(inner)); drawn && (tall.rows != nil) && (len(tall.rows) > 1 || !ok) {
+		indent := min(4, width-tall.w)
+		if indent >= 0 {
+			var rows []row
+			for i, s := range tall.rows {
+				if r.spent() {
+					break
+				}
+				o := r.hardWrap(strings.Repeat(" ", indent)+s, width, sMath, line)[0]
+				o.num, o.cont = i == 0, false
+				rows = append(rows, o)
+			}
+			return rows
+		}
+	}
 	if !ok || out == "" {
 		return r.verbatim(n.Lines(), width, sMath)
 	}
@@ -489,9 +526,13 @@ type inliner struct {
 }
 
 func (r *layout) inline(n ast.Node, sty style, line int32) []run {
+	return r.inlines(line, func(in *inliner) { in.children(n, sty, 0) })
+}
+
+func (r *layout) inlines(line int32, fill func(*inliner)) []run {
 	defer r.gather()()
 	in := &inliner{r: r, line: line}
-	in.children(n, sty, 0)
+	fill(in)
 	all := string(in.buf)
 	runs := make([]run, len(in.runs))
 	for i, x := range in.runs {
