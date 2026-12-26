@@ -6,7 +6,7 @@ A terminal Markdown editor and preview, written in Go. One full-width view at a 
 - `docs/CONTRACT.md`: who owns which files, the API between packages, edge cases, and how agents work together in herdr.
 - `docs/ERRORS.md`: past mistakes and the rules that prevent them (loaded below).
 
-**Status:** wave 1 (steps 1 to 3) is paused partway. Read `docs/HANDOFF.md` before doing anything, and continue only when the user asks. The lead updates this line when a wave is finished.
+**Status:** wave 1 (steps 1 to 3) is finished. Next is wave 2 (step 4), only once the user says to start. The lead updates this line when a wave is finished.
 
 @docs/ERRORS.md
 

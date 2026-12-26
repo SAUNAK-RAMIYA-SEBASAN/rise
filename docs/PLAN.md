@@ -84,6 +84,16 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - **Wave 2, step 4:** lead plus the same two workers.
 - **Waves 3 to 5, steps 5, 6 and 7:** one agent each, because the work sits in the same files.
 
+## Known limits after wave 1
+- Saving does not notice that another program changed the file, so it overwrites that change. Step 5 fixes this.
+- **Very large files in Preview:** a 25 MB file takes from 4 s to over 20 s to appear, and dense ones use up to 2.7 GB of memory. Rendering only what is near the screen would fix both.
+- **One enormous line:** a line of several MB that is not plain English text is slow to open and to resize (2 s for 5 MB). Normal files are not affected.
+- Extreme documents end with "Preview stops here" or show markup as text. The limits are in `internal/preview`.
+- Code blocks have one color. A highlighter needs a new dependency, so ask first.
+- Saving replaces the file, so other hard links to it keep the old text.
+- The module is named `rise`, so `go install` from GitHub will not work until it is renamed.
+- macOS and Linux compile and pass `go vet`, but nobody has run them.
+
 ## Decisions
 - **Shortcuts:** standard keys, no Vim mode: `Ctrl+S` save, `Ctrl+F` find, `Ctrl+Z`/`Ctrl+Y` undo/redo, `Ctrl+C`/`Ctrl+X`/`Ctrl+V` clipboard, `Ctrl+Q` quit. These work in terminals; where one reserves a key (such as `Ctrl+Tab`), we pick another and list it in the keymap help.
 - **Git:** the project goes on GitHub, and you run every git command. At the end of each step I give you the commands to copy, with messages tagged `feat:`, `fix:`, `docs:`, `test:`, `chore:` and so on. I never run git myself.

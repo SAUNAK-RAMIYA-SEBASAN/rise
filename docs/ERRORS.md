@@ -16,6 +16,24 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2026-12-26: Background work raced the next key press
+- Happened: quitting could cut off a running save, a second `Ctrl+S` was dropped, keys overtook a paste, and "Discard" threw text away before the next file had loaded.
+- Cause: `Update` was written as if a `tea.Cmd` finished before the next message. Bubble Tea also does not wait for running commands when it quits.
+- Rule: for every command, decide what each key does while it is still running, and never drop the user's text until its replacement is ready.
+- Guard: `internal/app/race_test.go`
+
+## 2026-12-26: Library parsers were slow on hostile input
+- Happened: 1 MB of link definitions or footnotes froze Preview for 25 s or more, and a 64 KB file could use 692 MB.
+- Cause: goldmark repeats work over the whole paragraph for each link, and our output size had no limit.
+- Rule: test each construct repeated to 1 MB, and bound output as well as input. In inline parsers, don't call `Value` on the block reader for every match.
+- Guard: `TestHostileSpeed`
+
+## 2026-12-26: Benchmark measured the cache
+- Happened: rendering 25 MB of repeated text looked more than twice as fast as it is.
+- Cause: every block after the first was a cache hit.
+- Rule: when a cache is involved, measure without it too.
+- Guard: `BenchmarkRender25MB`
+
 ## 2026-12-26: Treated an idle worker as a finished one
 - Happened: `herdr agent wait` returned while a worker was only at a permission prompt, and later while its tests ran in the background.
 - Cause: `idle` and `blocked` both end the wait, and neither means the work is done.
