@@ -15,7 +15,16 @@ import (
 	"rise/internal/term"
 )
 
+// open returns an editor without line numbers, so that tests can count cells
+// from the edge of the view. openNumbered is the editor as New returns it.
 func open(text string, width, height int) *Editor {
+	e := New(text, term.NewTheme())
+	e.SetLineNumbers(false)
+	e.SetSize(width, height)
+	return e
+}
+
+func openNumbered(text string, width, height int) *Editor {
 	e := New(text, term.NewTheme())
 	e.SetSize(width, height)
 	return e
@@ -150,13 +159,14 @@ func TestViewIsSafeAndExactAtEverySize(t *testing.T) {
 	for _, text := range texts {
 		for _, w := range []int{0, 1, 2, 3, 5, 40, 80, 200} {
 			for _, h := range []int{0, 1, 2, 7} {
-				e := open(text, w, h)
-				checkView(t, e)
-				press(e, "ctrl+a")
-				checkView(t, e)
-				press(e, "ctrl+end", "up", "left", "pgup", "end", "pgdown", "home")
-				checkView(t, e)
-				wantText(t, e, text)
+				for _, e := range []*Editor{open(text, w, h), openNumbered(text, w, h)} {
+					checkView(t, e)
+					press(e, "ctrl+a")
+					checkView(t, e)
+					press(e, "ctrl+end", "up", "left", "pgup", "end", "pgdown", "home")
+					checkView(t, e)
+					wantText(t, e, text)
+				}
 			}
 		}
 	}
@@ -770,6 +780,10 @@ func TestRandomEditing(t *testing.T) {
 			start += randomText(rng, 15) + []string{"\n", "\r\n"}[rng.Intn(2)]
 		}
 		e := open(start, 1+rng.Intn(30), 1+rng.Intn(8))
+		e.SetLineNumbers(seed%2 == 0)
+		query := Query{Text: []string{"", "a", "w", "世", " ", "\u202e"}[seed%6]}
+		e.SetQuery(query)
+		e.Matches()
 		log := []string{}
 		for range 150 {
 			before, sel := e.Text(), e.m.sel
@@ -787,7 +801,7 @@ func TestRandomEditing(t *testing.T) {
 					}
 				}
 			case 3:
-				w, h := rng.Intn(30), rng.Intn(8)
+				w, h := rng.Intn(40), rng.Intn(8)
 				log = append(log, fmt.Sprint("size ", w, h))
 				e.SetSize(w, h)
 			case 4:
@@ -819,6 +833,12 @@ func TestRandomEditing(t *testing.T) {
 				}
 			}
 			checkView(t, e)
+			checkStates(t, &e.m, e.LineCount()-1)
+			if query.Text != "" {
+				if _, total := e.Matches(); total != len(slowFind(e.Text(), query)) {
+					t.Fatalf("seed %d %v: %d matches of %q", seed, log, total, query.Text)
+				}
+			}
 		}
 		// The run may have ended on an undo, so redo has to stop where it was.
 		steps := []string{e.Text()}
@@ -843,13 +863,17 @@ func TestRandomEditing(t *testing.T) {
 	}
 }
 
-func bigText() string {
+func markdownText(size int) string {
 	line := "Some **Markdown** text with a [link](https://example.com), long enough to wrap at eighty columns. "
-	return strings.Repeat(line+"\r\n- item\r\n\r\n", 25<<20/(len(line)+12))
+	return strings.Repeat(line+"\r\n- item\r\n\r\n", size/(len(line)+12))
 }
 
+func bigText() string { return markdownText(25 << 20) }
+
+func Benchmark10MBType(b *testing.B) { benchKeys(b, markdownText(10<<20), typeOne) }
+
 func benchKeys(b *testing.B, text string, keys func(e *Editor, i int)) {
-	e := open(text, 120, 50)
+	e := openNumbered(text, 120, 50)
 	e.ScrollToLine(e.LineCount() / 2)
 	click(e, 5, 20, 0)
 	if e.LineCount() == 1 {

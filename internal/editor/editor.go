@@ -8,7 +8,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 
 	"rise/internal/term"
 )
@@ -26,6 +25,12 @@ type Editor struct {
 	m             model
 	theme         term.Theme
 	width, height int
+	numbers       bool // line numbers are wanted
+	gutter        int  // cells they take now
+	highlight     bool
+	brushes       map[ink]brush
+	paint         painter
+	found         []span // matches in the line being drawn that are not passed yet
 
 	dragging bool
 	click    struct { // the last click, to recognize a double click
@@ -37,17 +42,38 @@ type Editor struct {
 
 // New returns an editor for text. Call SetSize before View.
 func New(text string, theme term.Theme) *Editor {
-	return &Editor{m: newModel(text), theme: theme, now: time.Now}
+	return &Editor{
+		m: newModel(text), theme: theme, now: time.Now,
+		numbers: true, highlight: true, brushes: map[ink]brush{},
+	}
 }
 
-// SetSize sets the size of the whole view, scrollbar included.
+// SetSize sets the size of the whole view, line numbers and scrollbar included.
 func (e *Editor) SetSize(width, height int) {
 	e.width, e.height = max(width, 0), max(height, 0)
-	text := e.width - 1
+	e.fit()
+}
+
+// SetLineNumbers shows or hides the column of line numbers.
+func (e *Editor) SetLineNumbers(on bool) {
+	e.numbers = on
+	e.fit()
+}
+
+// fit gives the text the cells that the line numbers and the scrollbar leave.
+// It runs after every edit, because the column grows with the number of lines.
+func (e *Editor) fit() {
+	e.gutter = 0
+	if e.numbers {
+		e.gutter = term.GutterWidth(e.LineCount(), e.width)
+	}
+	text := e.width - 1 - e.gutter
 	if text < 1 {
 		text = 80 // nothing is drawn, so do not wrap to one cell per row
 	}
-	e.m.resize(text, e.height)
+	if text != e.m.width || e.height != e.m.height {
+		e.m.resize(text, e.height)
+	}
 }
 
 // Text returns the exact text, original line endings included.
@@ -85,17 +111,24 @@ func (e *Editor) ScrollToLine(line int) {
 func (e *Editor) SelectedText() string { return e.m.buf.slice(e.m.sel.bounds()) }
 
 // DeleteSelection removes the selected text as one undo step.
-func (e *Editor) DeleteSelection() { e.m.remove(e.m.sel.caret, editOther) }
+func (e *Editor) DeleteSelection() {
+	e.m.remove(e.m.sel.caret, editOther)
+	e.fit()
+}
 
 // Insert replaces the selection with text as one undo step. Line endings in
 // text become the ones the file uses.
-func (e *Editor) Insert(text string) { e.m.insert(text, editOther) }
+func (e *Editor) Insert(text string) {
+	e.m.insert(text, editOther)
+	e.fit()
+}
 
 // Update handles keys, pasted text and the mouse.
 func (e *Editor) Update(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		e.key(msg)
+		e.fit()
 	case tea.PasteMsg:
 		e.Insert(msg.Content)
 	case tea.MouseClickMsg:
@@ -179,7 +212,7 @@ func (e *Editor) key(k tea.KeyPressMsg) {
 		}
 	case tea.KeyEnter, tea.KeyKpEnter:
 		if !ctrl {
-			m.insert("\n", editOther)
+			m.enter()
 		}
 	case tea.KeyTab:
 		if !ctrl && !shift {
@@ -215,8 +248,10 @@ func (e *Editor) key(k tea.KeyPressMsg) {
 	}
 }
 
-// offsetUnder returns the caret position for a cell of the view.
+// offsetUnder returns the caret position for a cell of the view. A cell of a
+// line number stands for the start of its row.
 func (e *Editor) offsetUnder(x, y int) int {
+	x -= e.gutter
 	p := e.m.move(e.m.top, y)
 	if y > 0 && p == e.m.move(e.m.top, y-1) {
 		return e.m.buf.size // below the last row
@@ -231,7 +266,8 @@ func (e *Editor) mouseDown(mouse tea.Mouse) {
 		return
 	}
 	off, now := e.offsetUnder(x, y), e.now()
-	double := x == e.click.x && y == e.click.y && !e.click.at.IsZero() && now.Sub(e.click.at) <= doubleClick
+	double := x == e.click.x && y == e.click.y && !e.click.at.IsZero() && now.Sub(e.click.at) <= doubleClick &&
+		x >= e.gutter // a line number is not a word
 	e.click.x, e.click.y, e.click.at = x, y, now
 	if double {
 		e.click.at = time.Time{}
@@ -268,7 +304,10 @@ func (e *Editor) Cursor() (x, y int, visible bool) {
 		return 0, 0, false
 	}
 	x, y, visible = e.m.caretRow()
-	return min(x, e.width-1), y, visible
+	if !visible {
+		return 0, 0, false
+	}
+	return min(x+e.gutter, e.width-1), y, true
 }
 
 // View draws the visible rows, each exactly as wide as the view.
@@ -282,13 +321,30 @@ func (e *Editor) View() string {
 	}
 	m := &e.m
 	p, atEnd := m.top, false
+	current, cells := m.buf.lineOf(m.sel.caret), e.width-1-e.gutter
+	var above state
+	if e.highlight {
+		above, _ = m.blocks.at(m.buf, p.line)
+	}
 	for y := range rows {
 		if atEnd {
 			rows[y] = term.Fit("", e.width-1)
 			continue
 		}
+		if y == 0 || p.row == 0 {
+			e.paint.reset()
+			if e.highlight {
+				text, _ := m.lineText(p.line)
+				above = e.paint.line(text, above, p.line <= m.blocks.front)
+			}
+			e.findInLine(p, e.height-y)
+		}
 		last := p.row == len(m.layout(p.line).rows)-1
-		rows[y] = term.Fit(e.drawRow(p, last), e.width-1)
+		number := -1
+		if p.row == 0 {
+			number = p.line
+		}
+		rows[y] = term.Gutter(e.theme, e.gutter, number, p.line == current) + term.Fit(e.drawRow(p, last), cells)
 		if p.row++; last {
 			p = place{line: p.line + 1}
 			atEnd = p.line == m.buf.lineCount()
@@ -306,40 +362,73 @@ func (e *Editor) drawRow(p place, last bool) string {
 	}
 	cs, pos := e.m.clusters(p)
 	lo, hi := e.m.sel.bounds()
-	x := e.m.layout(p.line).indent(p.row)
+	l := e.m.layout(p.line)
+	x := l.indent(p.row)
+	start := pos - l.rows[p.row].off // of the line
 
-	var out, run strings.Builder
-	run.WriteString(strings.Repeat(" ", x))
-	selected := false
-	flush := func(next bool) {
-		if next != selected && run.Len() > 0 {
-			out.WriteString(e.style(selected).Render(run.String()))
-			run.Reset()
+	var out strings.Builder
+	var now ink
+	b := e.brush(0)
+	out.WriteString(b.open)
+	out.WriteString(strings.Repeat(" ", x))
+	use := func(k ink) {
+		if k != now {
+			out.WriteString(b.close)
+			now, b = k, e.brush(k)
+			out.WriteString(b.open)
 		}
-		selected = next
 	}
 	for _, c := range cs {
-		flush(pos+c.Start >= lo && pos+c.Start < hi)
-		run.WriteString(c.Text)
+		off := pos + c.Start
+		k := e.paint.at(off - start)
+		for len(e.found) > 0 && e.found[0].hi <= off {
+			e.found = e.found[1:]
+		}
+		if off >= lo && off < hi {
+			k = inkSelected
+		} else if len(e.found) > 0 && e.found[0].lo <= off {
+			k = inkMatch
+		}
+		use(k)
+		out.WriteString(c.Text)
 		x += c.Width
 	}
 	// A selected line ending shows as one cell, so selected empty lines can
 	// be seen.
-	if last && x < e.width-1 {
+	if last && x < e.width-1-e.gutter {
 		if _, end := e.m.buf.lineBounds(p.line); end >= lo && end < hi {
-			flush(true)
-			run.WriteByte(' ')
+			use(inkSelected)
+			out.WriteByte(' ')
 		}
 	}
-	flush(!selected)
+	out.WriteString(b.close)
 	return out.String()
 }
 
-func (e *Editor) style(selected bool) lipgloss.Style {
-	if selected {
-		return e.theme.Selection
+// findInLine collects the matches in the rows that are visible from p on in its
+// line.
+func (e *Editor) findInLine(p place, rows int) {
+	e.found = e.found[:0]
+	m := &e.m
+	if m.search.f == nil {
+		return
 	}
-	return e.theme.Text
+	l := m.layout(p.line)
+	start, end := m.buf.lineBounds(p.line)
+	lo, hi := start+l.rows[p.row].off, end
+	if p.row+rows < len(l.rows) {
+		hi = start + l.rows[p.row+rows].off
+	}
+	if lo == hi {
+		return
+	}
+	from, to := m.widen(lo, hi)
+	m.eachMatch(from, to, func(s span) bool {
+		if s.hi > lo && s.lo < hi {
+			e.found = append(e.found, s)
+		}
+		return s.lo < hi
+	})
 }
 
 // scrollbar estimates the number of rows, because counting them exactly would

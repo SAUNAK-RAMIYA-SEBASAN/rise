@@ -1,7 +1,9 @@
 package editor
 
 import (
+	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -47,6 +49,8 @@ type model struct {
 	top    place
 
 	layouts map[int]*layout // by line, for the current width
+	blocks  blockCache
+	search  search
 }
 
 func newModel(text string) model {
@@ -452,12 +456,15 @@ func (m *model) resize(width, height int) {
 
 // Editing
 
-// splice changes the text and keeps the wrap cache in step.
+// splice changes the text and keeps everything known about it in step.
 func (m *model) splice(off int, old, new string) {
 	line := m.buf.lineOf(off)
 	at := off - m.buf.lineStart(line)
 	gone, added := strings.Count(old, "\n"), strings.Count(new, "\n")
+	recount := m.uncount(off, len(old), len(new))
 	m.buf.replace(off, len(old), new)
+	recount()
+	m.blocks.edit(m.buf, line, gone, added)
 	if gone == 0 && added == 0 {
 		if l := m.layouts[line]; l != nil {
 			start, end := m.buf.lineBounds(line)
@@ -507,6 +514,86 @@ func (m *model) edit(lo, hi int, text string, kind editKind) {
 func (m *model) insert(text string, kind editKind) {
 	lo, hi := m.sel.bounds()
 	m.edit(lo, hi, m.buf.withEOL(text), kind)
+}
+
+// enter starts a new line. In a list or quote the new line gets the same
+// markers, and on an item without text the marker is removed instead.
+func (m *model) enter() {
+	caret := m.sel.caret
+	line := m.buf.lineOf(caret)
+	text, start := m.lineText(line)
+	if m.sel.anchor == caret && caret > start && mayHaveMarker(text) {
+		if s, front := m.blocks.at(m.buf, line); !front && s.kind == noBlock {
+			// Someone who types a list right below a paragraph wants a list, even
+			// where Markdown sees more of the paragraph.
+			s.para = false
+			var marks []marker
+			next, kind, _ := s.next(text, &marks)
+			// A line that opens or is a block of code gets no marker.
+			plain := next.kind != noBlock || kind == lineCode || kind == lineMath || kind == lineHTML || kind == lineRule
+			if n := len(marks); n > 0 && !plain && caret-start >= marks[n-1].end {
+				from := 0
+				if line == 0 && strings.HasPrefix(text, bom) {
+					from = len(bom)
+				}
+				if strings.Trim(text[marks[n-1].end:], " \t") != "" {
+					m.insert("\n"+continued(text, from, marks), editOther)
+					return
+				}
+				if n > 1 {
+					from = marks[n-2].end
+				}
+				_, end := m.buf.lineBounds(line)
+				m.edit(start+from, end, "", editOther)
+				return
+			}
+		}
+	}
+	m.insert("\n", editOther)
+}
+
+// mayHaveMarker is a quick check that spares most lines the full one.
+func mayHaveMarker(text string) bool {
+	text = strings.TrimLeft(strings.TrimPrefix(text, bom), " \t")
+	return text != "" && (text[0] == '>' || listMarker(text) > 0)
+}
+
+// continued returns the markers for the line after text, whose indent starts at
+// at. Only the last list marker is repeated; the ones before it become spaces,
+// which keeps the new item inside theirs.
+func continued(text string, at int, marks []marker) string {
+	var sb strings.Builder
+	for i, k := range marks {
+		sb.WriteString(text[at:k.start])
+		mark := text[k.start:k.end]
+		at = k.end
+		if k.quote {
+			sb.WriteString(mark)
+			continue
+		}
+		if k.box > 0 {
+			mark = text[k.start:k.box] + "[ ] "
+		}
+		if i < len(marks)-1 {
+			for _, c := range []byte(text[k.start:k.end]) {
+				if c != '\t' {
+					c = ' '
+				}
+				sb.WriteByte(c)
+			}
+			continue
+		}
+		digits := listMarker(mark) - 1
+		if n, err := strconv.Atoi(mark[:digits]); err == nil {
+			if n < 999999999 { // a longer number is not a list
+				n++
+			}
+			sb.WriteString(fmt.Sprintf("%0*d", digits, n))
+			mark = mark[digits:]
+		}
+		sb.WriteString(mark)
+	}
+	return sb.String()
 }
 
 // remove deletes the selection, or the text between the caret and to.
