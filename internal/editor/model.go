@@ -510,6 +510,48 @@ func (m *model) edit(lo, hi int, text string, kind editKind) {
 	m.last, m.space = kind, space
 }
 
+func (m *model) setText(text string) {
+	old := m.buf.String()
+	if old == text {
+		return
+	}
+	// Whole lines only, so that no cluster or line ending is ever cut.
+	lo := 0
+	for n := min(len(old), len(text)); lo < n && old[lo] == text[lo]; {
+		lo++
+	}
+	lo = strings.LastIndexByte(old[:lo], '\n') + 1
+	tail := 0
+	for n := min(len(old), len(text)) - lo; tail < n && old[len(old)-1-tail] == text[len(text)-1-tail]; {
+		tail++
+	}
+	if i := strings.IndexByte(old[len(old)-tail:], '\n'); i >= 0 {
+		tail -= i + 1
+	} else {
+		tail = 0
+	}
+	hi := len(old) - tail
+	// Copies, since a part of either text would keep all of it in memory.
+	c := change{off: lo, old: strings.Clone(old[lo:hi]), new: strings.Clone(text[lo : len(text)-tail]), before: m.sel}
+	caret, top := m.sel.caret, m.top
+	if caret >= hi {
+		caret += len(c.new) - len(c.old)
+	} else {
+		caret = min(caret, lo+len(c.new))
+	}
+	line := m.buf.lineOf(lo)
+	if gone := strings.Count(c.old, "\n"); top.line > line+gone {
+		top.line += strings.Count(c.new, "\n") - gone
+	}
+	m.splice(lo, c.old, c.new)
+	caret = m.snap(caret)
+	c.after = selection{caret, caret}
+	m.hist.push(c)
+	m.setCaret(caret, false)
+	m.top = top // someone reading further on is not moved to the caret
+	m.clampTop()
+}
+
 // insert replaces the selection.
 func (m *model) insert(text string, kind editKind) {
 	lo, hi := m.sel.bounds()

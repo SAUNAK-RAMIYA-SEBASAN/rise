@@ -79,6 +79,9 @@ func (e *Editor) fit() {
 // Text returns the exact text, original line endings included.
 func (e *Editor) Text() string { return e.m.buf.String() }
 
+// Size returns the length of the text in bytes.
+func (e *Editor) Size() int { return e.m.buf.size }
+
 // Version changes on every text change, including undo and redo.
 func (e *Editor) Version() uint64 { return e.m.hist.version }
 
@@ -120,6 +123,14 @@ func (e *Editor) DeleteSelection() {
 // text become the ones the file uses.
 func (e *Editor) Insert(text string) {
 	e.m.insert(text, editOther)
+	e.fit()
+}
+
+// SetText replaces the whole text as one undo step, exactly as given. Only the
+// lines that differ are touched, so the caret and the view stay where they are
+// as far as possible.
+func (e *Editor) SetText(text string) {
+	e.m.setText(text)
 	e.fit()
 }
 
