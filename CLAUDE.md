@@ -6,7 +6,7 @@ A terminal Markdown editor and preview, written in Go. One full-width view at a 
 - `docs/CONTRACT.md`: who owns which files, the API between packages, edge cases, and how agents work together in herdr.
 - `docs/ERRORS.md`: past mistakes and the rules that prevent them (loaded below).
 
-**Status:** waves 1 to 3 (steps 1 to 5) are finished. Next is wave 4 (step 6), only once the user says to start. The lead updates this line when a wave is finished.
+**Status:** waves 1 to 4 (steps 1 to 6) are finished. Next is wave 5 (step 7), only once the user says to start. The lead updates this line when a wave is finished.
 
 @docs/ERRORS.md
 
@@ -41,7 +41,8 @@ If your prompt gives you a worker role, `docs/CONTRACT.md` applies first: change
 - Sanitize for display only. Never alter the buffer or the saved file.
 - HTML is shown as text. Nothing is fetched from the network. Refuse `\\server\...` paths for images and links, since opening one can leak Windows credentials.
 - Open only `http`, `https` and `mailto` links outside the app, passing the URL as a single argument, never through a shell such as `cmd /c start`.
-- Check image file size, then dimensions with `image.DecodeConfig`, before a full decode.
+- Check image file size, then dimensions with `image.DecodeConfig`, before a full decode. Only `internal/picture` opens images, and only paths from `platform.LocalImage`.
+- In `internal/picture/svg`, every loop whose length a file decides must call `spend`, and layers must call `hold`. Refuse what cannot be drawn right, and never put text from the file into an error.
 - Save by writing a temp file in the same folder, syncing it, then renaming it over the original. A failed save must leave the original intact.
 - Every save tells `fileio.Save` what the disk should hold (`tab.believed`). Only the user's own choice may overwrite anything else.
 
@@ -54,6 +55,7 @@ Checked against these versions on 2026-12-25. If `go.mod` differs, recheck with 
 - `charm.land/lipgloss/v2` v2.1.1
 - `github.com/yuin/goldmark` v1.8.8
 - `github.com/alecthomas/chroma/v2` v2.27.0 (code blocks in Preview only)
+- `golang.org/x/image` v0.49.0 (WebP decoder, and the Go fonts for text in SVG; it brings `golang.org/x/text`)
 
 Most examples online are for v1. Never import `github.com/charmbracelet/{bubbletea,bubbles,lipgloss}`; when unsure of an API, run `go doc charm.land/bubbletea/v2.Name` instead of guessing.
 
@@ -68,6 +70,7 @@ Most examples online are for v1. Never import `github.com/charmbracelet/{bubblet
 - `tea.SetClipboard` uses OSC 52, which not every terminal supports, and gives no sign of failure. Keep an internal clipboard as well.
 - Show the real terminal cursor with `View.Cursor` instead of drawing one.
 - Images: use `View.Images` (`tea.Image`), which picks the protocol and falls back to half blocks. Reuse the same decoded image value or set `Key`, and set `Clip` to the preview area. Images draw **over** text, so clip or omit them while an overlay is open.
+- In WezTerm on Windows, pictures need a visible cursor to land in the right place. `platform.Output` takes care of it, and relies on Bubble Tea writing each screen in one piece.
 - Never block in `Update` or `View`. File access, parsing and image decoding go in a `tea.Cmd`. Don't change the model from a goroutine; return a message.
 - Tag background results with a document ID and version, and drop stale ones. `tea.Batch` gives no ordering; use `tea.Sequence` when order matters.
 - `tea.Tick` fires once; return it again to repeat.

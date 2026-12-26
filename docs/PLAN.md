@@ -83,9 +83,13 @@ Step 1 is groundwork; from step 2 on, each step ends with a usable app. The next
 Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, APIs, edge cases, review).
 - **Wave 1, steps 1 to 3:** lead plus two workers, one for the editor and one for Preview. They are the two biggest parts and share almost nothing. This wave ends with a usable app, so steps 1 to 3 are checked together.
 - **Wave 2, step 4:** lead plus the same two workers.
-- **Waves 3 to 5, steps 5, 6 and 7:** one agent each, because the work sits in the same files.
+- **Waves 3 to 5, steps 5, 6 and 7:** one agent each, because the work sits in the same files. The lead builds them, and one reviewer in its own pane checks the result.
 
-## Known limits after wave 3
+## Known limits after wave 4
+- **Pictures:** only images on a line of their own become pictures. Images inside a sentence, a table, a footnote or a block larger than 16 KB show their text. So do HTML `<img>` tags and absolute paths. Animated GIFs show the first frame.
+- **SVG:** embedded pictures and HTML, patterns, arrow heads made with markers, text along a line and letters outside the built-in fonts are not drawn. Such a file shows its text and the reason. Shadows and other filters are left out. Text uses the built-in Go fonts, so it looks a little different than in a browser.
+- **Coarse pictures:** terminals without image support get colored blocks. With `NO_COLOR` those would show nothing, so the text is shown.
+- **Block math** that is wider than the window falls back to one line, or to its source.
 - **A crash can lose the last few seconds:** usually about 2, at most about 10 while typing without a pause, and 30 in files over 1 MB. Closing the terminal window normally loses nothing.
 - Recovery copies are plain text on this computer. They are deleted once the text is saved or discarded.
 - When two versions of a file exist, rise asks which one to keep. It does not show the differences or merge them.
@@ -109,5 +113,9 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - **Changes on disk:** open files are checked every 3 seconds and when the terminal gets focus. A tab without unsaved text takes the new contents, and `Ctrl+Z` undoes that. Otherwise the tab is only marked, and `Ctrl+S` asks: overwrite, reload or save under another name. A question never opens by itself, since the next key typed would answer it. Every save first compares the whole file with what rise last saw.
 - **Recovery copies:** written in the background 2 seconds after the last change, and at least every 10 seconds while typing. Files over 1 MB, and retries after a failed copy, wait 30 seconds. Kept in `%LOCALAPPDATA%\rise\recovery` (the settings folder on macOS and Linux), one locked folder for each running rise. A folder whose lock is free was left by a crash, and is offered at the next start. Restored text counts as unsaved, and the file itself is not touched.
 - **Auto-save:** off by default, set in the command palette or with `auto_save`. It saves 1.5 seconds after the last change. It leaves new, deleted and conflicting files and the settings file to the user.
-- **Settings** (`config.json`: `line_numbers`, `colors`, `text_width`, `auto_save`) and recent files are kept in `%APPDATA%\rise`, or the matching folder on macOS and Linux.
+- **Pictures:** loaded one at a time in the background, first what is on the screen, then a page around it. Limits: 20 MB per file, 24 million pixels, 200 MB while decoding, 100 scans in a JPEG. Only a copy that fits the window is kept, 32 MB in total. An image that cannot be shown says why, except for web and network addresses, which are never opened. Phone photos are turned the right way up. The words of an image stay below its picture.
+- **SVG** has its own small renderer in `internal/picture/svg`. The library we tried put centered text in the wrong place and had no limit on its work. Ours counts every step, stops at a limit or after 5 seconds, opens nothing and ignores scripts. See-through drawings get a white background (black if they are nearly white), or they would vanish on a dark terminal.
+- **Restored text** is never auto-saved until you save it once yourself.
+- **WebP** needs `golang.org/x/image`, which you approved. Go's own library has no WebP decoder.
+- **Settings** (`config.json`: `line_numbers`, `colors`, `text_width`, `images`, `auto_save`) and recent files are kept in `%APPDATA%\rise`, or the matching folder on macOS and Linux.
 - **Git:** the project goes on GitHub, and you run every git command. At the end of each step I give you the commands to copy, with messages tagged `feat:`, `fix:`, `docs:`, `test:`, `chore:` and so on. I never run git myself.

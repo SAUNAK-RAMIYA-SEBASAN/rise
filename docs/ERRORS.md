@@ -16,6 +16,36 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2026-12-27: Called SVG safe after testing only my own attacks
+- Happened: the user was told that hostile SVG files always stop in time. The reviewer then found files that ran for minutes or could use up all memory.
+- Cause: a work budget only covers what is counted, and the tests were written by the one who wrote the counting. Work was also paid for after it was done.
+- Rule: pay before the work, also for reading text again, and keep a clock as a second limit. Don't call code for hostile files safe before somebody else has attacked it.
+- Guard: `TestHostile` in `internal/picture/svg`
+
+## 2026-12-27: Pictures looked right in tests and wrong in WezTerm
+- Happened: in WezTerm on Windows every picture landed in the bottom right corner. Tests and herdr showed nothing wrong, and the user found it.
+- Cause: Windows puts ConPTY between a program and its terminal. The one WezTerm brings passes pictures on at once, but tells where the cursor is only while the cursor is visible.
+- Rule: look at a picture of the real window in each kind of terminal before saying that something drawn works. Reading a pane as text does not show pictures.
+- Guard: `TestOrderedOutput` for the workaround, none for the look
+
+## 2026-12-27: Background work outlived the last save
+- Happened: when the program ended during a backup, the backup wrote its older text over the newest copy, and brought discarded text back.
+- Cause: the two shared a lock for each write, but nothing said which one was the last.
+- Rule: before final work, take the resource away from background work (`Session.Take`), not only lock it.
+- Guard: `TestLateBackup`
+
+## 2026-12-27: Checked a file header less strictly than the decoder reads it
+- Happened: one extra byte in a JPEG hid that it was progressive, so a 74-byte file could take 343 MB, and a small one with many scans could decode for hours.
+- Cause: our reader stopped at bytes that the decoder skips, and only the size was limited, not the work.
+- Rule: a check before a decoder must accept everything the decoder accepts, and must bound time as well as memory.
+- Guard: `TestCostlyJPEGs`
+
+## 2026-12-27: Ran a git command by habit
+- Happened: the lead added a read-only `git diff --stat` to a long command, although the user runs all git commands.
+- Cause: long command chains were written from habit and not reread against the rules.
+- Rule: no git in any command, not even read-only. To see what changed, read the files.
+- Guard: none
+
 ## 2026-12-26: Tests that only passed on this computer
 - Happened: the first GitHub run failed on Windows and on Linux, though the app was fine.
 - Cause: a test compared a long Windows path with its short form (`RUNNER~1`), and time limits did not allow for the race detector, which had never been run.

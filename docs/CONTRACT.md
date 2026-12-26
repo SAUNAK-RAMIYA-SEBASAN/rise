@@ -9,6 +9,7 @@ How several agents build `rise` at once in herdr without breaking each other's w
 - **lead**: the main session, in the user's own pane. Owns the shared code, wires everything together, runs the real app, and reports to the user. The only role that talks to the user.
 - **editor**: a worker that owns the Edit view.
 - **preview**: a worker that owns the Preview view.
+- **reviewer**: a worker that reviews what the lead built alone. It changes no project file and writes only below `.agents/`.
 - **build**: not an agent. A pane running `scripts/watch.ps1`.
 
 ## 2. When to use more than one agent
@@ -24,7 +25,7 @@ If any one is false, one agent does the work. Never add a third worker: the lead
 - **Wave 1 (plan steps 1, 2, 3): lead + 2 workers.** Editing and Markdown rendering are the two largest parts, share nothing but `internal/term`, and need different knowledge. Step 1 is small and both views depend on it, so the lead does it alone.
 - **Wave 2 (step 4): lead + 2 workers.** `editor` does highlighting, list continuation and find/replace. `preview` does the outline data. Tabs, file lists, palette and config all change `internal/app`, so the lead keeps them.
 - **Wave 3 (step 5): one agent, the lead.** Recovery, disk changes and auto-save all share the same save path. Splitting it risks losing the user's text.
-- **Wave 4 (step 6): one agent, `preview`.** Images and block math both change the renderer.
+- **Wave 4 (step 6): one agent, the lead.** Images and block math both change the renderer, and images also need `internal/app`, `internal/platform` and the settings. A **reviewer** checks waves 3 and 4 by the rules in section 8.
 - **Wave 5 (step 7): one agent, the lead.** Many small changes across shared files.
 
 A wave starts only when the previous one's checks pass and the user agrees. Before each new wave, the lead adds its API to this file.
@@ -35,7 +36,7 @@ Only the owner may create, change or delete a file. Everyone may read everything
 
 - **editor:** `internal/editor/**`
 - **preview:** `internal/preview/**`
-- **lead:** everything else, including `main.go`, `go.mod`, `go.sum`, `internal/term`, `internal/fileio`, `internal/recovery`, `internal/platform`, `internal/app`, `scripts`, `.github`, `docs`, `CLAUDE.md`
+- **lead:** everything else, including `main.go`, `go.mod`, `go.sum`, `internal/term`, `internal/fileio`, `internal/recovery`, `internal/picture`, `internal/platform`, `internal/app`, `scripts`, `.github`, `docs`, `CLAUDE.md`
 - **Reports:** each worker also writes `.agents/<role>-*.md`. That folder is not committed.
 
 Why these lines: each folder is one Go package, so an unfinished edit in one cannot stop the other's tests from compiling.
