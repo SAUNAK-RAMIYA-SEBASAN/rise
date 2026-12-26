@@ -13,10 +13,12 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"rise/internal/config"
 	"rise/internal/editor"
 	"rise/internal/fileio"
+	"rise/internal/picture"
 	"rise/internal/platform"
 	"rise/internal/preview"
 	"rise/internal/recovery"
@@ -116,13 +118,15 @@ type tab struct {
 	pendingLine  int  // where to scroll once the render arrives, or -1
 	previewStart int  // the preview's top line when it was last opened
 
-	saving  bool
-	savingV uint64
-	again   bool   // save once more when the current save ends
-	taken   bool   // the file's name turned out to exist, so ask for another
-	dropped bool   // the user chose to discard its changes, while m.then is set
-	quiet   bool   // the running save was not asked for by the user
-	autoVer uint64 // the version an auto-save is planned for
+	saving   bool
+	savingV  uint64
+	savingOn fileio.State // what the running save expects on the disk
+	again    bool         // save once more when the current save ends
+	taken    bool         // the file's name turned out to exist, so ask for another
+	dropped  bool         // the user chose to discard its changes, while m.then is set
+	quiet    bool         // the running save was not asked for by the user
+	restored bool         // from a recovery copy, so only the user may save it
+	autoVer  uint64       // the version an auto-save is planned for
 
 	changedVer uint64    // the newest version protect has seen
 	changedAt  time.Time // when it saw it
@@ -148,6 +152,11 @@ type Model struct {
 	width, height int
 	reading       bool // preview without the bars
 	cache         *preview.Cache
+
+	pictures   *picture.Store
+	picturing  bool // one is being loaded
+	screenCaps tea.ImageSupportMsg
+	noColor    bool
 
 	dialog    dialog
 	then      after
@@ -195,7 +204,8 @@ type Model struct {
 // New returns the program showing files in tabs, or an untitled one.
 func New(store *config.Store, files ...*fileio.File) *Model {
 	th := term.NewTheme()
-	m := &Model{theme: th, later: later, now: time.Now, store: store, cache: preview.NewCache(), input: newInput(th)}
+	m := &Model{theme: th, later: later, now: time.Now, store: store, cache: preview.NewCache(), input: newInput(th),
+		pictures: picture.NewStore(), screenCaps: tea.ImageSupportMsg{CellWidth: 10, CellHeight: 20}}
 	var err error
 	if m.config, err = store.Load(); err != nil {
 		m.notice = noticeMsg{oneLine(err.Error()), true}
@@ -288,7 +298,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pv.SetSourceLines(m.ed.LineCount())
 		cmd = tea.Batch(cmd, m.later(400*time.Millisecond, countTickMsg{doc, m.ed.Version()}))
 	}
-	return m, tea.Batch(cmd, m.render(), m.protect())
+	return m, tea.Batch(cmd, m.render(), m.loadPicture(), m.protect())
 }
 
 // receive holds back input while the clipboard is in use.
@@ -408,7 +418,21 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.filesReady(msg)
 
 	case tea.FocusMsg:
+		m.pictures.Recheck()
 		return m.checkFiles()
+	case tea.ImageSupportMsg:
+		if msg.CellWidth > 0 && msg.CellHeight > 0 {
+			m.screenCaps = msg
+		}
+	case tea.ColorProfileMsg:
+		if msg.Profile <= colorprofile.Ascii {
+			m.noColor = true
+			return tea.RequestImageSupport
+		}
+		m.noColor = false
+	case pictureMsg:
+		m.picturing = false
+		m.pv.PicturesChanged()
 	case checkTickMsg:
 		return tea.Batch(m.checkFiles(), m.later(checkEvery, checkTickMsg{}))
 	case checkedMsg:
@@ -593,9 +617,15 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 				return nil
 			}
 			m.dialog = dialogNone
+			if !m.unsaved() { // the file has come back in the meantime
+				return m.advance()
+			}
 			cmd := m.save()
-			if m.saving {
+			switch {
+			case m.saving:
 				cmd = tea.Batch(cmd, m.wait())
+			case m.dialog == dialogNone: // it cannot be saved now
+				m.giveUp()
 			}
 			return cmd
 		case "d", "D":
@@ -825,6 +855,7 @@ func (m *Model) toggle(to mode) {
 	}
 	m.resize()
 	if to == modePreview {
+		m.pictures.Recheck()
 		line := m.ed.TopLine()
 		m.pendingLine = line
 		if m.rendered && m.renderedVer == m.ed.Version() && m.renderedOpt == m.options() {
@@ -845,10 +876,11 @@ func (m *Model) toggle(to mode) {
 type options struct {
 	Width, MaxText int
 	Highlight      bool
+	Pictures       picture.Source // zero if images are shown as text
 }
 
 func (m *Model) options() options {
-	return options{m.pv.ContentWidth(), m.config.TextWidth, m.config.Colors}
+	return options{m.pv.ContentWidth(), m.config.TextWidth, m.config.Colors, m.pictureSource()}
 }
 
 // render starts a background render if the visible preview is out of date.
@@ -870,6 +902,9 @@ func (m *Model) render() tea.Cmd {
 	m.rendering, m.renderedVer, m.renderedOpt = true, v, opt
 	doc, id, text, cache := m.doc, m.renderID, m.ed.Text(), m.cache
 	full := preview.Options{Width: opt.Width, MaxText: opt.MaxText, Highlight: opt.Highlight, Theme: m.theme}
+	if opt.Pictures.Store != nil {
+		full.Pictures = &opt.Pictures
+	}
 	return func() tea.Msg {
 		defer cancel()
 		d, err := preview.Render(ctx, text, full, cache)

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"image"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -65,6 +66,10 @@ func init() { // not a literal: the palette refers back to commands
 		{bind("", "Turn colors on or off"), func(m *Model) tea.Cmd {
 			on := !m.config.Colors
 			return m.change(func(c *config.Config) { c.Colors = on })
+		}},
+		{bind("", "Turn images on or off"), func(m *Model) tea.Cmd {
+			on := !m.config.Images
+			return m.change(func(c *config.Config) { c.Images = on })
 		}},
 		{bind("", "Turn auto-save on or off"), func(m *Model) tea.Cmd {
 			on := !m.config.AutoSave
@@ -384,6 +389,7 @@ func (m *Model) View() tea.View {
 	content := m.ed.View()
 	if m.mode == modePreview {
 		content = m.pv.View()
+		v.Images = m.pv.Pictures(0, top)
 	} else if x, y, ok := m.ed.Cursor(); ok && m.dialog == dialogNone {
 		v.Cursor = tea.NewCursor(x, y+top)
 	}
@@ -405,6 +411,7 @@ func (m *Model) View() tea.View {
 	if m.dialog != dialogNone {
 		box, cx, cy := m.dialogBox()
 		x, y := m.dialogAt(box)
+		v.Images = around(v.Images, image.Rect(x, y, x+lipgloss.Width(box), y+lipgloss.Height(box)))
 		content = lipgloss.NewCompositor(
 			lipgloss.NewLayer(content), lipgloss.NewLayer(box).X(x).Y(y).Z(1),
 		).Render()

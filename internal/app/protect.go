@@ -165,7 +165,7 @@ func (m *Model) takeFile(t *tab, file *fileio.File) tea.Cmd {
 	file.Text = ""
 	file.Path = t.file.Path
 	t.file, t.looked = file, file.Disk
-	t.gone, t.conflict, t.taken = false, false, false
+	t.gone, t.conflict, t.taken, t.restored = false, false, false, false
 	if t == m.tab {
 		m.pv.SetSourceLines(m.ed.LineCount())
 	}
@@ -236,7 +236,7 @@ func (m *Model) reloaded(msg loadedMsg) tea.Cmd {
 // setting would not be valid, so that file is left to the user.
 func (m *Model) mayAutoSave(t *tab) bool {
 	return m.config.AutoSave && t.file.Path != "" && t.file.Exists && t.ed.Dirty() &&
-		!t.gone && !t.conflict && !t.taken && !m.isSettings(t)
+		!t.gone && !t.conflict && !t.taken && !t.restored && !m.isSettings(t)
 }
 
 func (m *Model) autoSave(msg autoSaveMsg) tea.Cmd {
@@ -268,25 +268,26 @@ func (m *Model) Protect(root string) {
 // Finish keeps a copy of every text that is still unsaved, unless the user
 // chose to discard it. It returns how many it kept.
 func (m *Model) Finish() (kept int) {
+	rec := m.rec.Take() // a backup may still be running
 	failed := false
+	var needed []int
 	for _, t := range m.tabs {
-		if !t.unsaved() || m.quitting && t.dropped {
-			m.rec.Remove(t.doc)
+		c, text := m.copyOf(t)
+		if !t.unsaved() || m.quitting && t.dropped || text == "" && c.Path == "" {
 			continue
 		}
-		c, text := m.copyOf(t)
-		if text == "" && c.Path == "" {
-			m.rec.Remove(t.doc)
-		} else if m.rec.Write(t.doc, c, text) == nil {
+		needed = append(needed, t.doc) // if writing fails, an older copy is better than none
+		if rec.Write(t.doc, c, text) == nil {
 			kept++
 		} else {
 			failed = true
 		}
 	}
+	rec.Only(needed...) // also those of closed tabs go
 	if !failed {
 		m.found.Delete(m.restoring...)
 	}
-	m.rec.Close()
+	rec.Close()
 	m.found.Release()
 	return kept
 }
@@ -497,6 +498,7 @@ func (m *Model) restore(msg restoredMsg) tea.Cmd {
 			t = m.add(r.file)
 		}
 		t.ed.SetText(r.text) // undo leads back to what is on the disk
+		t.restored = t.ed.Dirty()
 		if t.ed.Dirty() && t.file.Exists && !t.file.Disk.Same(r.copy.Disk) {
 			// The file has changed since, so saving must ask.
 			t.conflict, t.seen, t.looked = true, t.file.Disk, t.file.Disk

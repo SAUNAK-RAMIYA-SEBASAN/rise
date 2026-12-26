@@ -150,7 +150,7 @@ func (m *Model) save() tea.Cmd {
 
 // write saves t to path if the disk still holds known.
 func (m *Model) write(t *tab, path string, known fileio.State) tea.Cmd {
-	t.saving, t.savingV, t.given, t.quiet = true, t.ed.Version(), false, false
+	t.saving, t.savingV, t.savingOn, t.given, t.quiet = true, t.ed.Version(), known, false, false
 	doc, v, text, format := t.doc, t.savingV, t.ed.Text(), t.file.Format
 	return func() tea.Msg {
 		disk, err := fileio.Save(path, text, format, known)
@@ -192,7 +192,7 @@ func (m *Model) saved(msg savedMsg) tea.Cmd {
 		return m.say("Not saved: "+msg.err.Error(), true)
 	}
 	t.file.Path, t.file.Exists, t.taken = msg.path, true, false
-	t.file.Disk, t.looked, t.gone, t.conflict = msg.disk, msg.disk, false, false
+	t.file.Disk, t.looked, t.gone, t.conflict, t.restored = msg.disk, msg.disk, false, false, false
 	t.ed.MarkSaved(msg.version)
 	cmd := m.remember(t.file, true)
 	if platform.SamePath(msg.path, m.store.Path()) {
@@ -223,8 +223,17 @@ func (m *Model) saved(msg savedMsg) tea.Cmd {
 func (m *Model) refused(t *tab, disk fileio.State, waiting bool) tea.Cmd {
 	cmd := m.diskIs(t, disk, nil)
 	if !t.conflict { // it is gone, or back as it was, so saving is safe after all
-		if t.quiet && t.gone {
-			return cmd // only the user may create it again
+		if t.quiet && t.gone { // only the user may create it again
+			if waiting {
+				cmd = tea.Batch(cmd, m.advance())
+			}
+			return cmd
+		}
+		if t.believed().Same(t.savingOn) { // nothing new, so it would fail again
+			if waiting {
+				m.giveUp()
+			}
+			return m.say("Not saved: something else has this name now. Use Save as", true)
 		}
 		cmd = m.write(t, t.file.Path, t.believed())
 		if waiting {

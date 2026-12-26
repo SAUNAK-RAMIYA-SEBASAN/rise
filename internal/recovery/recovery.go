@@ -80,10 +80,16 @@ func (s *Session) open() error {
 		if err = os.Mkdir(dir, 0o700); err != nil {
 			continue
 		}
-		if s.release, err = platform.Lock(filepath.Join(dir, lockName)); err == nil {
+		lock := filepath.Join(dir, lockName)
+		if s.release, err = platform.Lock(lock); err != nil {
+			continue
+		}
+		// It may have been tidied away just before the lock was ours.
+		if _, err = os.Stat(lock); err == nil {
 			s.dir = dir
 			return nil
 		}
+		s.release()
 	}
 	return err
 }
@@ -94,8 +100,11 @@ func (s *Session) name(id int) string { return filepath.Join(s.dir, strconv.Itoa
 func (s *Session) Write(id int, c Copy, text string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.root == "" || s.closed {
+	if s.closed {
 		return nil
+	}
+	if s.root == "" {
+		return errors.New("there is no folder for recovery copies")
 	}
 	if err := s.open(); err != nil {
 		return err
@@ -141,6 +150,32 @@ func (s *Session) Remove(id int) error {
 	return nil
 }
 
+// Take closes s and returns a session that goes on with the same folder. It
+// waits for a write that is running, and later ones through s do nothing, so
+// that background work cannot replace what is written last.
+func (s *Session) Take() *Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := &Session{root: s.root, dir: s.dir, release: s.release, closed: s.closed}
+	s.closed, s.dir = true, ""
+	return next
+}
+
+// Only deletes all copies but those with the given ids.
+func (s *Session) Only(ids ...int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dir == "" || s.closed {
+		return
+	}
+	names, _ := filepath.Glob(filepath.Join(s.dir, "*"+extension))
+	for _, name := range names {
+		if !slices.ContainsFunc(ids, func(id int) bool { return s.name(id) == name }) {
+			os.Remove(name)
+		}
+	}
+}
+
 // Close ends the session. Copies that are still there will be found by the
 // next program. A write that comes later does nothing.
 func (s *Session) Close() {
@@ -156,9 +191,17 @@ func (s *Session) Close() {
 // end gives a folder back, and deletes it if no copy is left in it.
 func end(dir string, release func()) {
 	left, err := filepath.Glob(filepath.Join(dir, "*"+extension))
+	empty := err == nil && len(left) == 0
+	// While the lock is held nobody else can start to use the folder. Windows
+	// cannot delete a file that is held, but there a file somebody else holds
+	// by then is safe as well.
+	lock := filepath.Join(dir, lockName)
+	gone := empty && os.Remove(lock) == nil
 	release()
-	if err == nil && len(left) == 0 {
-		os.Remove(filepath.Join(dir, lockName))
+	if empty && !gone {
+		os.Remove(lock)
+	}
+	if empty {
 		os.Remove(dir) // fails if something else is in there, which is fine
 	}
 }

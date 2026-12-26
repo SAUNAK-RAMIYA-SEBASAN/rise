@@ -57,7 +57,7 @@ func run() int {
 	}
 	model := app.New(config.UserStore(), files...)
 	model.Protect(recovery.UserDir())
-	program := tea.NewProgram(model)
+	program := tea.NewProgram(model, tea.WithOutput(platform.Output()))
 	// A closed terminal window sends this on macOS and Linux. Windows sends what
 	// Bubble Tea already handles.
 	hangup := make(chan os.Signal, 1)
