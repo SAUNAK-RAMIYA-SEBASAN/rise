@@ -2,6 +2,7 @@ package platform
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -164,3 +165,11 @@ func StateDir() (string, error) { return os.UserCacheDir() }
 
 // SamePath reports whether two absolute paths name the same file.
 func SamePath(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
+
+// Output returns the terminal to write to.
+func Output() io.Writer {
+	if os.Getenv("TERM_PROGRAM") == "WezTerm" {
+		return &orderedOutput{f: os.Stdout, write: os.Stdout.Write}
+	}
+	return os.Stdout
+}

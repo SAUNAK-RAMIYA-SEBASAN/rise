@@ -66,9 +66,23 @@ func IsTextName(name string) bool {
 	return false
 }
 
+// IsImageName reports whether a file name looks like an image rise can show.
+func IsImageName(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg":
+		return true
+	}
+	return false
+}
+
 // LocalFile resolves a relative link found in a file inside dir. It accepts
 // only existing Markdown and text files, and never touches the network.
-func LocalFile(dir, target string) (string, error) {
+func LocalFile(dir, target string) (string, error) { return localFile(dir, target, IsTextName) }
+
+// LocalImage is LocalFile for images.
+func LocalImage(dir, target string) (string, error) { return localFile(dir, target, IsImageName) }
+
+func localFile(dir, target string, wanted func(name string) bool) (string, error) {
 	target, _, _ = strings.Cut(target, "#")
 	target, _, _ = strings.Cut(target, "?")
 	name, err := url.PathUnescape(target)
@@ -89,7 +103,7 @@ func LocalFile(dir, target string) (string, error) {
 			return "", ErrUnsafeLink
 		}
 	}
-	if !IsTextName(name) {
+	if !wanted(name) {
 		return "", ErrUnsafeLink
 	}
 	// Refuse symbolic links and junctions on the way: they could lead to

@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,3 +65,6 @@ func StateDir() (string, error) { return os.UserConfigDir() }
 
 // SamePath reports whether two absolute paths name the same file.
 func SamePath(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }
+
+// Output returns the terminal to write to.
+func Output() io.Writer { return os.Stdout }
