@@ -66,6 +66,14 @@ func init() { // not a literal: the palette refers back to commands
 			on := !m.config.Colors
 			return m.change(func(c *config.Config) { c.Colors = on })
 		}},
+		{bind("", "Turn auto-save on or off"), func(m *Model) tea.Cmd {
+			on := !m.config.AutoSave
+			state := "off"
+			if on {
+				state = "on"
+			}
+			return tea.Batch(m.say("Auto-save is "+state, false), m.change(func(c *config.Config) { c.AutoSave = on }))
+		}},
 		{bind("", "Open the settings file"), (*Model).openConfig},
 		{bind("Ctrl+G", "Show this help", "ctrl+g", "f1"), (*Model).help},
 		{keys.Quit, func(m *Model) tea.Cmd { return m.leave(after{quit: true}) }},
@@ -218,7 +226,7 @@ func (m *Model) tabBar(width int) (string, []tabSpot) {
 		if lipgloss.Width(name) > longest {
 			name = term.Fit(name, longest-1) + "…"
 		}
-		if t.ed.Dirty() {
+		if t.unsaved() {
 			name = "● " + name
 		}
 		return " " + name + " "
@@ -304,6 +312,10 @@ func (m *Model) topBar() string {
 		state = "Opening…"
 	case m.mode == modePreview && m.rendering:
 		state = "Rendering…"
+	case m.conflict:
+		state = "Changed on disk"
+	case m.gone:
+		state = "Deleted on disk"
 	case m.ed.Dirty():
 		state = "Unsaved"
 	case !m.file.Exists:
@@ -360,6 +372,7 @@ func (m *Model) View() tea.View {
 	v := tea.NewView("")
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
+	v.ReportFocus = true
 	v.WindowTitle = "rise"
 	if m.file.Path != "" {
 		v.WindowTitle = oneLine(filepath.Base(m.file.Path)) + " - rise"
@@ -429,6 +442,15 @@ func (m *Model) dialogBox() (box string, cx, cy int) {
 	case dialogUnsaved:
 		title = "Unsaved changes"
 		lines = []string{"Save " + shorten(m.tabName(m.tab), 40) + " first?", "", "S  Save", "D  Discard changes", "Esc  Go back"}
+	case dialogConflict:
+		title = shorten(m.tabName(m.tab), 40) + " was changed by another program"
+		lines = []string{"O  Overwrite it with your version", "R  Reload it; Ctrl+Z brings yours back", "A  Save yours under another name", "Esc  Go back"}
+		if m.then != (after{}) {
+			lines[1] = "R  Reload it and drop your changes"
+		}
+	case dialogRecover:
+		title = "Unsaved text was found"
+		lines = append(m.recoverLines(), "", "R  Restore", "D  Delete for good", "Esc  Ask again next time")
 	case dialogWait:
 		title = "Saving…"
 		lines = []string{"Esc  Go back"}
@@ -469,8 +491,8 @@ func (m *Model) dialogBox() (box string, cx, cy int) {
 		border = len(lines)+3 <= m.height
 		if len(lines)+1 > m.height {
 			title = ""
-			if m.dialog == dialogUnsaved {
-				lines = []string{shortAnswers}
+			if short := shortAnswers[m.dialog]; short != "" {
+				lines = []string{short}
 			}
 		}
 	}
@@ -528,15 +550,23 @@ func (m *Model) dialogBox() (box string, cx, cy int) {
 	return box, max(0, min(cx, m.width-1)), max(0, min(cy, m.height-1))
 }
 
-const (
-	shortAnswers = "S save, D discard, Esc back"
-	forceQuit    = "Ctrl+Q  Quit, may lose this save"
-)
+const forceQuit = "Ctrl+Q  Quit, may lose this save"
 
-// readable reports whether the answers of the unsaved-changes question are on
-// the screen. If not, only Esc works.
+// shortAnswers stand in for a question that does not fit the window.
+var shortAnswers = map[dialog]string{
+	dialogUnsaved:  "S save, D discard, Esc back",
+	dialogConflict: "O overwrite, R reload, A save as, Esc",
+	dialogRecover:  "R restore, D delete, Esc later",
+}
+
+// readable reports whether the answers of the open question are on the screen.
+// If not, only Esc works.
 func (m *Model) readable() bool {
-	return m.height >= 5 && m.width >= 22 || m.height >= 1 && m.width >= len(shortAnswers)
+	rows := 5 // with the title, without the border
+	if m.dialog == dialogRecover {
+		rows = len(m.recoverLines()) + 4
+	}
+	return m.height >= rows && m.width >= 22 || m.height >= 1 && m.width >= len(shortAnswers[m.dialog])
 }
 
 func lineLabel(line int) string { return fmt.Sprintf("line %d", line+1) }
@@ -597,6 +627,7 @@ func (m *Model) configSaved(msg configSavedMsg) tea.Cmd {
 		t.ed = editor.New(msg.file.Text, m.theme)
 		t.file = msg.file
 		t.file.Text = ""
+		t.looked, t.gone, t.conflict = t.file.Disk, false, false
 		t.dropPreview(m)
 		m.resize()
 		cmd = tea.Batch(cmd, t.count())

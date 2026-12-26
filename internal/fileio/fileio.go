@@ -4,6 +4,7 @@ package fileio
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -54,6 +56,7 @@ var (
 	ErrTooLarge = fmt.Errorf("file is larger than %d MB", MaxSize>>20)
 	ErrNotText  = errors.New("not a text file in UTF-8 or UTF-16")
 	ErrExists   = errors.New("a file with that name already exists")
+	ErrChanged  = errors.New("another program has changed the file")
 )
 
 // File is a loaded file. Exists is false when the path is free to create.
@@ -62,6 +65,61 @@ type File struct {
 	Text   string
 	Format Format
 	Exists bool
+	Disk   State // the file as it was when it was last read or written
+}
+
+// State tells whether a file still holds what it held before. The zero value
+// stands for a file that does not exist.
+type State struct {
+	Exists bool
+	Size   int64
+	Mod    time.Time
+	Sum    [sha256.Size]byte // of the contents; zero if too large to be read
+}
+
+// Same reports whether both hold the same contents, whenever written.
+func (s State) Same(o State) bool {
+	if s.Exists != o.Exists || s.Size != o.Size || s.Sum != o.Sum {
+		return false
+	}
+	return s.Sum != [sha256.Size]byte{} || s.Mod.Equal(o.Mod)
+}
+
+// Look returns the state of path now. If size and time still match last, it
+// trusts them and does not read the file; pass State{} to be sure.
+func Look(path string, last State) (State, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return State{}, nil
+	}
+	if err != nil {
+		return State{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return State{}, fmt.Errorf("not a regular file: %s", path)
+	}
+	now := State{Exists: true, Size: info.Size(), Mod: info.ModTime()}
+	if last.Exists && last.Size == now.Size && last.Mod.Equal(now.Mod) {
+		return last, nil
+	}
+	if now.Size > MaxSize {
+		return now, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return State{}, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxSize+1))
+	if err != nil {
+		return State{}, err
+	}
+	// The time is from before reading, so a write during it is noticed later.
+	now.Size = int64(len(data))
+	if now.Size <= MaxSize {
+		now.Sum = sha256.Sum256(data)
+	}
+	return now, nil
 }
 
 // Load reads path. A missing file is not an error: it gives an empty File.
@@ -105,7 +163,8 @@ func Load(path string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &File{Path: abs, Text: text, Format: format, Exists: true}, nil
+	disk := State{Exists: true, Size: int64(len(data)), Mod: info.ModTime(), Sum: sha256.Sum256(data)}
+	return &File{Path: abs, Text: text, Format: format, Exists: true, Disk: disk}, nil
 }
 
 var utf8BOM = []byte{0xef, 0xbb, 0xbf}
@@ -175,51 +234,67 @@ func encode(text string, format Format) []byte {
 }
 
 // Save writes text to path through a temporary file in the same folder, so an
-// interrupted save leaves the previous contents in place. With create set it
-// refuses to replace a file that already exists. Because the file is replaced,
-// other hard links to it keep the old contents.
-func Save(path, text string, format Format, create bool) error {
-	return save(path, text, format, create, platform.Replace)
+// interrupted save leaves the previous contents in place. known is the state
+// the caller believes the file to have; State{} creates a new file. If the disk
+// holds anything else, Save changes nothing and returns ErrChanged or ErrExists
+// with the state it found. Because the file is replaced, other hard links to it
+// keep the old contents.
+func Save(path, text string, format Format, known State) (State, error) {
+	return save(path, text, format, known, platform.Replace)
 }
 
-func save(path, text string, format Format, create bool, replace func(tmp, dst string) error) (err error) {
+func save(path, text string, format Format, known State, replace func(tmp, dst string) error) (_ State, err error) {
 	if !storable(text) {
-		return errors.New("the text contains characters that cannot be saved")
+		return State{}, errors.New("the text contains characters that cannot be saved")
 	}
 	data := encode(text, format)
 	if len(data) > MaxSize {
-		return ErrTooLarge // it could not be opened again
+		return State{}, ErrTooLarge // it could not be opened again
 	}
-	mode, existed := fs.FileMode(0o644), false
+	mode, now := fs.FileMode(0o644), State{}
 	// Write to what a symbolic link points at instead of replacing the link.
 	target, err := filepath.EvalSymlinks(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		if _, lerr := os.Lstat(path); lerr == nil {
-			return fmt.Errorf("link points to a missing file: %s", path)
+			return State{}, fmt.Errorf("link points to a missing file: %s", path)
+		}
+		if known.Exists {
+			return State{}, ErrChanged
 		}
 		target = path
 	case err != nil:
-		return err
-	case create:
-		return ErrExists
+		return State{}, err
 	default:
 		info, err := os.Stat(target)
 		if err != nil {
-			return err
+			return State{}, err
 		}
 		if !info.Mode().IsRegular() {
-			return fmt.Errorf("not a regular file: %s", path)
+			if !known.Exists {
+				return State{}, ErrExists
+			}
+			return State{}, fmt.Errorf("not a regular file: %s", path)
+		}
+		// Read it in full: size and time can miss a change.
+		if now, err = Look(target, State{}); err != nil {
+			return State{}, err
+		}
+		if !known.Exists {
+			return now, ErrExists
+		}
+		if !now.Same(known) {
+			return now, ErrChanged
 		}
 		if info.Mode().Perm()&0o200 == 0 {
-			return fmt.Errorf("file is read-only: %s", path)
+			return now, fmt.Errorf("file is read-only: %s", path)
 		}
-		mode, existed = info.Mode().Perm(), true
+		mode = info.Mode().Perm()
 	}
 
 	f, err := os.CreateTemp(filepath.Dir(target), ".rise-*.tmp")
 	if err != nil {
-		return err
+		return State{}, err
 	}
 	tmp := f.Name()
 	keep := false
@@ -239,25 +314,42 @@ func save(path, text string, format Format, create bool, replace func(tmp, dst s
 		err = cerr
 	}
 	if err != nil {
-		return err
+		return State{}, err
 	}
-	if create {
+	saved := State{Exists: true, Size: int64(len(data)), Sum: sha256.Sum256(data)}
+	if info, serr := os.Stat(tmp); serr == nil {
+		saved.Mod = info.ModTime()
+	}
+	if !known.Exists {
 		// Link fails if the name was taken in the meantime. Some file systems
 		// cannot link, so fall back to the plain replacement below.
 		if lerr := os.Link(tmp, target); lerr == nil {
 			os.Remove(tmp)
-			return nil
+			return saved, nil
 		} else if errors.Is(lerr, fs.ErrExist) {
-			return ErrExists
+			err = ErrExists
+			return State{}, err
 		}
+	}
+	// Writing took a moment, so look once more. A change in the instant that is
+	// left cannot be caught.
+	again, err := Look(target, now)
+	if err == nil && !again.Same(now) {
+		err = ErrChanged
+		if !known.Exists {
+			err = ErrExists
+		}
+	}
+	if err != nil {
+		return again, err
 	}
 	if err = replace(tmp, target); err != nil {
 		// If the original is gone, the temporary file is the only copy left.
-		if _, serr := os.Stat(target); existed && errors.Is(serr, fs.ErrNotExist) {
+		if _, serr := os.Stat(target); known.Exists && errors.Is(serr, fs.ErrNotExist) {
 			keep = true
-			return fmt.Errorf("%w; your text is in %s", err, tmp)
+			return State{}, fmt.Errorf("%w; your text is in %s", err, tmp)
 		}
-		return err
+		return State{}, err
 	}
-	return nil
+	return saved, nil
 }

@@ -5,7 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
+	"syscall"
 
 	tea "charm.land/bubbletea/v2"
 	xterm "github.com/charmbracelet/x/term"
@@ -15,6 +17,7 @@ import (
 	"rise/internal/fileio"
 	"rise/internal/platform"
 	"rise/internal/preview"
+	"rise/internal/recovery"
 	"rise/internal/term"
 )
 
@@ -52,7 +55,23 @@ func run() int {
 		}
 		return 0
 	}
-	if _, err := tea.NewProgram(app.New(config.UserStore(), files...)).Run(); err != nil {
+	model := app.New(config.UserStore(), files...)
+	model.Protect(recovery.UserDir())
+	program := tea.NewProgram(model)
+	// A closed terminal window sends this on macOS and Linux. Windows sends what
+	// Bubble Tea already handles.
+	hangup := make(chan os.Signal, 1)
+	signal.Notify(hangup, syscall.SIGHUP)
+	go func() {
+		<-hangup
+		program.Quit()
+	}()
+	_, err := program.Run()
+	// Whatever ended the program, also a crash, unsaved text gets a last copy.
+	if model.Finish() > 0 {
+		fmt.Fprintln(os.Stderr, "rise: unsaved text was kept and will be offered the next time")
+	}
+	if err != nil {
 		return fail(err.Error())
 	}
 	return 0

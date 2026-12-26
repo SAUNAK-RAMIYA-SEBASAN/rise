@@ -26,6 +26,7 @@ type Config struct {
 	LineNumbers bool `json:"line_numbers"`
 	Colors      bool `json:"colors"`     // color Markdown in Edit and code in Preview
 	TextWidth   int  `json:"text_width"` // widest text column in Preview
+	AutoSave    bool `json:"auto_save"`
 }
 
 // Default returns the settings used when nothing else is said.

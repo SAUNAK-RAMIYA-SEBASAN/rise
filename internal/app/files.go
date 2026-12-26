@@ -133,23 +133,28 @@ func (m *Model) save() tea.Cmd {
 	}
 	if m.saving {
 		// Newer edits are saved when this save ends.
-		m.again = m.ed.Version() != m.savingV
+		m.again, m.quiet = m.ed.Version() != m.savingV, false
 		return nil
 	}
 	if m.file.Path == "" || m.taken {
 		return m.askName("")
 	}
-	if m.file.Exists && !m.ed.Dirty() {
+	if m.conflict {
+		return m.askConflict()
+	}
+	if m.file.Exists && !m.unsaved() {
 		return m.say("Nothing to save", false)
 	}
-	return m.write(m.file.Path, !m.file.Exists)
+	return m.write(m.tab, m.file.Path, m.believed())
 }
 
-func (m *Model) write(path string, create bool) tea.Cmd {
-	m.saving, m.savingV, m.given = true, m.ed.Version(), false
-	doc, v, text, format := m.doc, m.ed.Version(), m.ed.Text(), m.file.Format
+// write saves t to path if the disk still holds known.
+func (m *Model) write(t *tab, path string, known fileio.State) tea.Cmd {
+	t.saving, t.savingV, t.given, t.quiet = true, t.ed.Version(), false, false
+	doc, v, text, format := t.doc, t.savingV, t.ed.Text(), t.file.Format
 	return func() tea.Msg {
-		return savedMsg{doc, path, v, fileio.Save(path, text, format, create)}
+		disk, err := fileio.Save(path, text, format, known)
+		return savedMsg{doc, path, v, disk, err}
 	}
 }
 
@@ -165,6 +170,10 @@ func (m *Model) saved(msg savedMsg) tea.Cmd {
 	waiting := m.dialog == dialogWait && !m.loading && (m.then != (after{}) || t == m.tab)
 	if waiting {
 		m.dialog = dialogNone
+	}
+	own := t.file.Exists && t.file.Path != "" && platform.SamePath(msg.path, t.file.Path)
+	if own && (errors.Is(msg.err, fileio.ErrChanged) || t.gone && errors.Is(msg.err, fileio.ErrExists)) {
+		return m.refused(t, msg.disk, waiting)
 	}
 	if msg.err != nil {
 		if waiting {
@@ -183,6 +192,7 @@ func (m *Model) saved(msg savedMsg) tea.Cmd {
 		return m.say("Not saved: "+msg.err.Error(), true)
 	}
 	t.file.Path, t.file.Exists, t.taken = msg.path, true, false
+	t.file.Disk, t.looked, t.gone, t.conflict = msg.disk, msg.disk, false, false
 	t.ed.MarkSaved(msg.version)
 	cmd := m.remember(t.file, true)
 	if platform.SamePath(msg.path, m.store.Path()) {
@@ -190,10 +200,7 @@ func (m *Model) saved(msg savedMsg) tea.Cmd {
 	}
 	switch {
 	case again && t.ed.Dirty():
-		current := m.tab
-		m.tab = t // only write needs it, so the view stays where it is
-		cmd = tea.Batch(cmd, m.write(t.file.Path, false))
-		m.tab = current
+		cmd = tea.Batch(cmd, m.write(t, t.file.Path, t.believed()))
 		if waiting {
 			cmd = tea.Batch(cmd, m.wait())
 		}
@@ -202,11 +209,34 @@ func (m *Model) saved(msg savedMsg) tea.Cmd {
 		if m.then != (after{}) {
 			return tea.Batch(cmd, m.advance())
 		}
-	case m.dialog == dialogUnsaved && t == m.tab && !t.ed.Dirty():
+	case m.dialog == dialogUnsaved && t == m.tab && !t.unsaved():
 		m.dialog = dialogNone
 		return tea.Batch(cmd, m.advance())
 	}
+	if t.quiet {
+		return cmd
+	}
 	return tea.Batch(cmd, m.say("Saved", false))
+}
+
+// refused handles a save that found another version, or no file, on the disk.
+func (m *Model) refused(t *tab, disk fileio.State, waiting bool) tea.Cmd {
+	cmd := m.diskIs(t, disk, nil)
+	if !t.conflict { // it is gone, or back as it was, so saving is safe after all
+		if t.quiet && t.gone {
+			return cmd // only the user may create it again
+		}
+		cmd = m.write(t, t.file.Path, t.believed())
+		if waiting {
+			cmd = tea.Batch(cmd, m.wait())
+		}
+		return cmd
+	}
+	if waiting {
+		m.choose(t)
+		return m.askConflict()
+	}
+	return cmd
 }
 
 func (m *Model) askName(problem string) tea.Cmd {
@@ -238,7 +268,7 @@ func (m *Model) saveAs(name string) tea.Cmd {
 		m.inputErr = "Still saving; try again in a moment"
 		return nil
 	}
-	own := false
+	known := fileio.State{}
 	for _, t := range m.tabs {
 		if t.file.Path == "" || !platform.SamePath(t.file.Path, path) {
 			continue
@@ -247,10 +277,10 @@ func (m *Model) saveAs(name string) tea.Cmd {
 			m.inputErr = "That file is open in another tab"
 			return nil
 		}
-		own = t.file.Exists
+		known = t.believed()
 	}
 	// The name may be taken, and then the question returns.
-	return tea.Batch(m.write(path, !own), m.wait())
+	return tea.Batch(m.write(m.tab, path, known), m.wait())
 }
 
 // leave carries out a, asking first about every change it would lose. While
@@ -283,7 +313,7 @@ func (m *Model) advance() tea.Cmd {
 	wait := false
 	for _, t := range tabs {
 		covered := t.saving && (t.ed.Version() == t.savingV || t.again)
-		if t.ed.Dirty() && !t.dropped && !covered {
+		if t.unsaved() && !t.dropped && !covered {
 			m.choose(t)
 			m.dialog = dialogUnsaved
 			m.question++
@@ -358,6 +388,9 @@ func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 		return nil
 	}
 	m.loading, m.dialog = false, dialogNone
+	if msg.into != nil {
+		return m.reloaded(msg)
+	}
 	if msg.err != nil {
 		cmd := m.say("Not opened: "+msg.err.Error(), true)
 		if errors.Is(msg.err, errGone) {

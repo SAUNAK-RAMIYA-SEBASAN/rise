@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func write(t *testing.T, data []byte) string {
@@ -41,7 +42,7 @@ func TestRoundTripIsByteExact(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := Save(p, f.Text, f.Format, false); err != nil {
+			if _, err := Save(p, f.Text, f.Format, look(t, p)); err != nil {
 				t.Fatal(err)
 			}
 			got, _ := os.ReadFile(p)
@@ -79,10 +80,10 @@ func TestSizeLimit(t *testing.T) {
 	if _, err := Load(p); !errors.Is(err, ErrTooLarge) {
 		t.Fatal(err)
 	}
-	if err := Save(p, strings.Repeat("a", MaxSize+1), Format{}, false); !errors.Is(err, ErrTooLarge) {
+	if _, err := Save(p, strings.Repeat("a", MaxSize+1), Format{}, look(t, p)); !errors.Is(err, ErrTooLarge) {
 		t.Fatal(err)
 	}
-	if err := Save(p, strings.Repeat("a", MaxSize), Format{}, false); err != nil {
+	if _, err := Save(p, strings.Repeat("a", MaxSize), Format{}, look(t, p)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Load(p); err != nil {
@@ -93,7 +94,7 @@ func TestSizeLimit(t *testing.T) {
 func TestFailedSaveKeepsOriginal(t *testing.T) {
 	p := write(t, []byte("old"))
 	fail := errors.New("power cut")
-	err := save(p, "new", Format{}, false, func(string, string) error { return fail })
+	_, err := save(p, "new", Format{}, look(t, p), func(string, string) error { return fail })
 	if !errors.Is(err, fail) {
 		t.Fatal(err)
 	}
@@ -104,7 +105,7 @@ func TestFailedSaveKeepsOriginal(t *testing.T) {
 		t.Fatalf("left %v", left)
 	}
 	// If the original vanished, the new text must survive somewhere.
-	err = save(p, "new", Format{}, false, func(_, dst string) error { os.Remove(dst); return fail })
+	_, err = save(p, "new", Format{}, look(t, p), func(_, dst string) error { os.Remove(dst); return fail })
 	left, _ := filepath.Glob(filepath.Join(filepath.Dir(p), ".rise-*"))
 	if err == nil || len(left) != 1 || !strings.Contains(err.Error(), left[0]) {
 		t.Fatalf("err %v, left %v", err, left)
@@ -117,10 +118,10 @@ func TestCreate(t *testing.T) {
 	if err != nil || f.Exists {
 		t.Fatal(f, err)
 	}
-	if err := Save(p, "one", f.Format, true); err != nil {
+	if _, err := Save(p, "one", f.Format, State{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Save(p, "two", f.Format, true); !errors.Is(err, ErrExists) {
+	if _, err := Save(p, "two", f.Format, State{}); !errors.Is(err, ErrExists) {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(p); string(got) != "one" {
@@ -132,7 +133,7 @@ func TestReadOnly(t *testing.T) {
 	p := write(t, []byte("old"))
 	os.Chmod(p, 0o444)
 	defer os.Chmod(p, 0o644)
-	if err := Save(p, "new", Format{}, false); err == nil {
+	if _, err := Save(p, "new", Format{}, look(t, p)); err == nil {
 		t.Fatal("replaced a read-only file")
 	}
 }
@@ -143,7 +144,7 @@ func TestSaveThroughSymlink(t *testing.T) {
 	if err := os.Symlink(p, link); err != nil {
 		t.Skip("cannot create links here:", err)
 	}
-	if err := Save(link, "new", Format{}, false); err != nil {
+	if _, err := Save(link, "new", Format{}, look(t, p)); err != nil {
 		t.Fatal(err)
 	}
 	if info, _ := os.Lstat(link); info.Mode()&os.ModeSymlink == 0 {
@@ -157,11 +158,59 @@ func TestSaveThroughSymlink(t *testing.T) {
 func TestSaveRefusesWhatLoadWould(t *testing.T) {
 	p := write(t, []byte("old"))
 	for _, bad := range []string{"a\x00b", "a\xed\xa0\xbd"} {
-		if err := Save(p, bad, Format{}, false); err == nil {
+		if _, err := Save(p, bad, Format{}, look(t, p)); err == nil {
 			t.Errorf("saved %q", bad)
 		}
 	}
 	if got, _ := os.ReadFile(p); string(got) != "old" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func look(t *testing.T, p string) State {
+	t.Helper()
+	s, err := Look(p, State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestSaveNoticesOtherPrograms(t *testing.T) {
+	p := write(t, []byte("one"))
+	f, _ := Load(p)
+	if !f.Disk.Same(look(t, p)) {
+		t.Fatal("Load and Look disagree")
+	}
+	saved, err := Save(p, "two", f.Format, f.Disk)
+	if err != nil || !saved.Same(look(t, p)) {
+		t.Fatal(saved, err)
+	}
+	// Same size and time: only the contents can tell.
+	os.WriteFile(p, []byte("TWO"), 0o644)
+	os.Chtimes(p, saved.Mod, saved.Mod)
+	now, err := Save(p, "mine", f.Format, saved)
+	if !errors.Is(err, ErrChanged) || !now.Same(look(t, p)) {
+		t.Fatal(now, err)
+	}
+	if got, _ := os.ReadFile(p); string(got) != "TWO" {
+		t.Fatalf("overwrote it with %q", got)
+	}
+	if _, err := Save(p, "mine", f.Format, now); err != nil {
+		t.Fatal("cannot overwrite on purpose:", err)
+	}
+	// Written again without a change.
+	saved = look(t, p)
+	later := saved.Mod.Add(time.Hour)
+	os.Chtimes(p, later, later)
+	if now, err := Look(p, saved); err != nil || !now.Same(saved) || !now.Mod.Equal(later) {
+		t.Fatal(now, err)
+	}
+	os.Remove(p)
+	if now, err := Save(p, "x", f.Format, saved); !errors.Is(err, ErrChanged) || now.Exists {
+		t.Fatal(now, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(p), ".rise-*")); len(left) != 0 {
+		t.Fatalf("left %v", left)
 	}
 }

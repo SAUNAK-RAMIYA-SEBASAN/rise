@@ -19,6 +19,7 @@ import (
 	"rise/internal/fileio"
 	"rise/internal/platform"
 	"rise/internal/preview"
+	"rise/internal/recovery"
 	"rise/internal/term"
 )
 
@@ -37,7 +38,9 @@ const (
 	dialogUnsaved // save, discard or cancel before m.then
 	dialogSaveAs
 	dialogPicker
-	dialogWait // blocks editing until a save or load that m.then or m.loading needs is done
+	dialogConflict // two versions of the current file
+	dialogRecover  // copies left by a crash
+	dialogWait     // blocks editing until a save or load that m.then or m.loading needs is done
 )
 
 // after is what to do once unsaved changes are dealt with.
@@ -51,6 +54,7 @@ type (
 		doc     int
 		path    string
 		version uint64
+		disk    fileio.State // as saved, or what stood in the way
 		err     error
 	}
 	loadedMsg struct {
@@ -59,6 +63,7 @@ type (
 		id   int
 		path string
 		same *tab // the file is open there already
+		into *tab // reload it there
 	}
 	renderedMsg struct {
 		tab int
@@ -113,10 +118,21 @@ type tab struct {
 
 	saving  bool
 	savingV uint64
-	again   bool // save once more when the current save ends
-	taken   bool // the file's name turned out to exist, so ask for another
-	dropped bool // the user chose to discard its changes, while m.then is set
-	given   bool // the user chose not to wait for its save, while m.then is set
+	again   bool   // save once more when the current save ends
+	taken   bool   // the file's name turned out to exist, so ask for another
+	dropped bool   // the user chose to discard its changes, while m.then is set
+	quiet   bool   // the running save was not asked for by the user
+	autoVer uint64 // the version an auto-save is planned for
+
+	changedVer uint64    // the newest version protect has seen
+	changedAt  time.Time // when it saw it
+	dueAt      time.Time // since when the recovery copy is out of date
+
+	looked   fileio.State // the disk when it was last checked
+	gone     bool         // the file was deleted
+	conflict bool         // the disk holds seen, which is not what this tab is based on
+	seen     fileio.State
+	given    bool // the user chose not to wait for its save, while m.then is set
 }
 
 // Model is the whole program. The current tab is embedded.
@@ -133,26 +149,34 @@ type Model struct {
 	reading       bool // preview without the bars
 	cache         *preview.Cache
 
-	dialog   dialog
-	then     after
-	input    textinput.Model
-	inputErr string
-	helpTop  int
-	picker   picker
-	find     finder
-	question int    // counts the unsaved-changes questions
-	lastKey  string // to tell a held key from a new press
-	lastAt   time.Time
-	inputs   int  // key presses and clicks so far
-	noWait   bool // the user chose not to wait for the settings, while m.then is set
-	now      func() time.Time
-	waitID   int
-	slow     bool                   // the wait takes so long that giving up is offered
-	changes  []func(*config.Config) // settings still to be written
-	quitting bool                   // decided; nothing may change any more
-	loading  bool
-	loadID   int // a load that was given up has an older id
-	dragging bool
+	dialog    dialog
+	then      after
+	input     textinput.Model
+	inputErr  string
+	helpTop   int
+	picker    picker
+	find      finder
+	question  int    // counts the unsaved-changes questions
+	lastKey   string // to tell a held key from a new press
+	lastAt    time.Time
+	inputs    int  // key presses and clicks so far
+	noWait    bool // the user chose not to wait for the settings, while m.then is set
+	now       func() time.Time
+	waitID    int
+	slow      bool                   // the wait takes so long that giving up is offered
+	changes   []func(*config.Config) // settings still to be written
+	rec       *recovery.Session
+	found     *recovery.Found
+	restoring []recovery.Copy // restored, but without a copy of their own yet
+	copies    map[int]uint64  // the version each tab's copy holds
+	backing   bool            // copies are being written
+	backupDue bool            // a timer runs for the next ones
+	backupBad bool            // the last ones failed, and the user knows
+	checking  bool            // the disk is being looked at
+	quitting  bool            // decided; nothing may change any more
+	loading   bool
+	loadID    int // a load that was given up has an older id
+	dragging  bool
 
 	// While the clipboard is in use, input waits in held, so that keys pressed
 	// after a paste cannot overtake it.
@@ -176,6 +200,8 @@ func New(store *config.Store, files ...*fileio.File) *Model {
 	if m.config, err = store.Load(); err != nil {
 		m.notice = noticeMsg{oneLine(err.Error()), true}
 	}
+	m.Protect("")
+	m.copies = map[int]uint64{}
 	m.picker.input = newInput(th)
 	m.find.query, m.find.with = newInput(th), newInput(th)
 	if len(files) == 0 {
@@ -204,7 +230,7 @@ func later(d time.Duration, msg tea.Msg) tea.Cmd {
 
 // Init implements tea.Model.
 func (m *Model) Init() tea.Cmd {
-	var cmds []tea.Cmd
+	cmds := []tea.Cmd{m.later(checkEvery, checkTickMsg{})}
 	var paths []string
 	for _, t := range m.tabs {
 		cmds = append(cmds, t.count())
@@ -262,7 +288,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pv.SetSourceLines(m.ed.LineCount())
 		cmd = tea.Batch(cmd, m.later(400*time.Millisecond, countTickMsg{doc, m.ed.Version()}))
 	}
-	return m, tea.Batch(cmd, m.render())
+	return m, tea.Batch(cmd, m.render(), m.protect())
 }
 
 // receive holds back input while the clipboard is in use.
@@ -380,6 +406,22 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.configure(msg.config)
 	case filesMsg:
 		m.filesReady(msg)
+
+	case tea.FocusMsg:
+		return m.checkFiles()
+	case checkTickMsg:
+		return tea.Batch(m.checkFiles(), m.later(checkEvery, checkTickMsg{}))
+	case checkedMsg:
+		return m.filesChecked(msg)
+	case autoSaveMsg:
+		return m.autoSave(msg)
+	case backupTickMsg:
+		m.backupDue = false
+		return m.backup(m.ripe())
+	case backedMsg:
+		return m.backed(msg)
+	case restoredMsg:
+		return m.restore(msg)
 
 	case countTickMsg:
 		if t := m.byDoc(msg.doc); t != nil && msg.version == t.ed.Version() {
@@ -566,6 +608,10 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 			m.giveUp()
 		}
 		return nil
+	case dialogConflict:
+		return m.conflictKey(name, held)
+	case dialogRecover:
+		return m.recoverKey(name, held)
 	case dialogPicker:
 		return m.pickerKey(msg)
 	case dialogWait:

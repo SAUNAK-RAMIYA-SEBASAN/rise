@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"syscall"
 )
 
 // Replace moves tmp over dst and makes the change durable.
@@ -42,6 +43,24 @@ func WriteClipboard(string) error { return ErrUnsupported }
 
 // ClipboardSequence is always 0 here.
 func ClipboardSequence() uint32 { return 0 }
+
+// Lock takes path, creating it, for as long as this program runs. It fails at
+// once if another program has it. Even a crash gives it back.
+func Lock(path string) (release func(), err error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+// StateDir returns the folder for data that belongs to this computer only. It
+// is not the cache folder, which the system may empty.
+func StateDir() (string, error) { return os.UserConfigDir() }
 
 // SamePath reports whether two absolute paths name the same file.
 func SamePath(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) }

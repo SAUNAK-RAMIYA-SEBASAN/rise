@@ -143,5 +143,24 @@ func ClipboardSequence() uint32 {
 	return uint32(n)
 }
 
+// Lock takes path, creating it, for as long as this program runs. It fails at
+// once if another program has it. Even a crash gives it back.
+func Lock(path string) (release func(), err error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	// Sharing nothing is what makes it a lock.
+	h, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil,
+		windows.OPEN_ALWAYS, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, err
+	}
+	return func() { windows.CloseHandle(h) }, nil
+}
+
+// StateDir returns the folder for data that belongs to this computer only.
+func StateDir() (string, error) { return os.UserCacheDir() }
+
 // SamePath reports whether two absolute paths name the same file.
 func SamePath(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
