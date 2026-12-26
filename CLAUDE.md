@@ -6,7 +6,7 @@ A terminal Markdown editor and preview, written in Go. One full-width view at a 
 - `docs/CONTRACT.md`: who owns which files, the API between packages, edge cases, and how agents work together in herdr.
 - `docs/ERRORS.md`: past mistakes and the rules that prevent them (loaded below).
 
-**Status:** waves 1 and 2 (steps 1 to 4) are finished. Next is wave 3 (step 5), only once the user says to start. The lead updates this line when a wave is finished.
+**Status:** waves 1 to 3 (steps 1 to 5) are finished. Next is wave 4 (step 6), only once the user says to start. The lead updates this line when a wave is finished.
 
 @docs/ERRORS.md
 
@@ -43,6 +43,7 @@ If your prompt gives you a worker role, `docs/CONTRACT.md` applies first: change
 - Open only `http`, `https` and `mailto` links outside the app, passing the URL as a single argument, never through a shell such as `cmd /c start`.
 - Check image file size, then dimensions with `image.DecodeConfig`, before a full decode.
 - Save by writing a temp file in the same folder, syncing it, then renaming it over the original. A failed save must leave the original intact.
+- Every save tells `fileio.Save` what the disk should hold (`tab.believed`). Only the user's own choice may overwrite anything else.
 
 ## Library notes
 

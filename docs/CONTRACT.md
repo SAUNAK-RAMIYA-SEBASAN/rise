@@ -35,7 +35,7 @@ Only the owner may create, change or delete a file. Everyone may read everything
 
 - **editor:** `internal/editor/**`
 - **preview:** `internal/preview/**`
-- **lead:** everything else, including `main.go`, `go.mod`, `go.sum`, `internal/term`, `internal/fileio`, `internal/platform`, `internal/app`, `scripts`, `.github`, `docs`, `CLAUDE.md`
+- **lead:** everything else, including `main.go`, `go.mod`, `go.sum`, `internal/term`, `internal/fileio`, `internal/recovery`, `internal/platform`, `internal/app`, `scripts`, `.github`, `docs`, `CLAUDE.md`
 - **Reports:** each worker also writes `.agents/<role>-*.md`. That folder is not committed.
 
 Why these lines: each folder is one Go package, so an unfinished edit in one cannot stop the other's tests from compiling.

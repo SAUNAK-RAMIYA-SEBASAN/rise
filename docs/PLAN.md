@@ -20,7 +20,7 @@
 - **Preview:** tables, task lists, strikethrough, autolinks, footnotes, definition lists, frontmatter, curly quotes and dashes, marked text.
 - **Local images (added):** PNG, JPG/JPEG, WebP and GIF (first frame), scaled to fit. Bubble Tea 2.4 draws them itself (`View.Images`): sharp where the terminal supports it, otherwise coarse colored blocks, or alt text if you prefer. Images keep their own colors, the one exception to the 16-color rule.
 - **Image safety:** local files only, with file-size and pixel limits checked before decoding. Web addresses and Windows network paths (`\\server\...`) never load, since they can reveal you to a server; those show alt text.
-- **Safety:** atomic saves, unsaved-changes prompts, reload/keep on disk change, 30-second crash recovery. Auto-save is optional and off by default.
+- **Safety:** atomic saves, unsaved-changes prompts, reload/keep on disk change, crash recovery. Auto-save is optional and off by default.
 - **Privacy:** HTML shown as text, no remote images, web/mail links open outside, relative links open only existing Markdown/text files. We also strip terminal escape codes from files, which could otherwise control your terminal.
 - **Interface:** outline, scrollbar, status bar.
 
@@ -62,7 +62,7 @@ Step 1 is groundwork; from step 2 on, each step ends with a usable app. The next
    - Syntax highlighting, list continuation, find/replace, tabs with separate undo.
    - Recent files, file picker, outline with jump to heading, command palette, config file.
 5. **Protection**
-   - 30-second crash recovery, reload/keep on disk change, optional auto-save.
+   - Crash recovery, reload/keep on disk change, optional auto-save.
 6. **Rich preview**
    - Local images with their safety limits, then multi-line block math.
 7. **Extras and release**
@@ -85,13 +85,16 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - **Wave 2, step 4:** lead plus the same two workers.
 - **Waves 3 to 5, steps 5, 6 and 7:** one agent each, because the work sits in the same files.
 
-## Known limits after wave 2
-- Saving does not notice that another program changed the file, so it overwrites that change. Step 5 fixes this.
+## Known limits after wave 3
+- **A crash can lose the last few seconds:** usually about 2, at most about 10 while typing without a pause, and 30 in files over 1 MB. Closing the terminal window normally loses nothing.
+- Recovery copies are plain text on this computer. They are deleted once the text is saved or discarded.
+- When two versions of a file exist, rise asks which one to keep. It does not show the differences or merge them.
+- If another program writes in the same instant as a save, that cannot be noticed.
 - **Very large files in Preview:** 10 MB of ordinary text appears in 1 to 1.5 s. Lists inside lists, definition lists and single list items with thousands of paragraphs are the slowest: several seconds for 4 to 10 MB. It happens in the background. Hostile files, such as lists nested 200 deep, can make one key press take up to a second.
 - **Code colors:** only the first screen with a long code block can lag (about 40 ms for 4 KB of Python). Blocks that take over 50 ms stay in one color. Loading chroma adds about 35 ms to every start.
 - **Edit colors** look at one line at a time, so emphasis or a link that goes on in the next line is not colored.
 - The outline lists the first 5,000 headings.
-- A file open in rise does not follow changes made elsewhere, including the settings file.
+- Settings changed by another program apply at the next start, or at once if the settings file is open in rise.
 - **One enormous line:** a line of several MB that is not plain English text is slow to open and to resize (2 s for 5 MB). Normal files are not affected.
 - Extreme documents end with "Preview stops here" or show markup as text. The limits are in `internal/preview`.
 - Saving replaces the file, so other hard links to it keep the old text.
@@ -103,5 +106,8 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - **Code colors:** chroma, mapped to the 16 terminal colors. Tree-sitter was rejected because its Go version needs a C compiler and one grammar per language.
 - **Shortcuts:** standard keys, no Vim mode: `Ctrl+S` save, `Ctrl+F` find, `Ctrl+Z`/`Ctrl+Y` undo/redo, `Ctrl+C`/`Ctrl+X`/`Ctrl+V` clipboard, `Ctrl+Q` quit, `Ctrl+O` open, `Ctrl+N`/`Ctrl+W` new and close tab, `Ctrl+PgUp`/`Ctrl+PgDn` and `Alt+1` to `9` switch tabs, `Ctrl+R` replace, `Ctrl+L` headings, `Ctrl+P` commands. These work in terminals; where one reserves a key (such as `Ctrl+Tab`), we pick another and list it in the keymap help.
 - **Tabs and links:** a file opens in its own tab, and a file already open is shown instead of opened twice. Links to local files open a tab too.
-- **Settings** (`config.json`: `line_numbers`, `colors`, `text_width`) and recent files are kept in `%APPDATA%\rise`, or the matching folder on macOS and Linux.
+- **Changes on disk:** open files are checked every 3 seconds and when the terminal gets focus. A tab without unsaved text takes the new contents, and `Ctrl+Z` undoes that. Otherwise the tab is only marked, and `Ctrl+S` asks: overwrite, reload or save under another name. A question never opens by itself, since the next key typed would answer it. Every save first compares the whole file with what rise last saw.
+- **Recovery copies:** written in the background 2 seconds after the last change, and at least every 10 seconds while typing. Files over 1 MB, and retries after a failed copy, wait 30 seconds. Kept in `%LOCALAPPDATA%\rise\recovery` (the settings folder on macOS and Linux), one locked folder for each running rise. A folder whose lock is free was left by a crash, and is offered at the next start. Restored text counts as unsaved, and the file itself is not touched.
+- **Auto-save:** off by default, set in the command palette or with `auto_save`. It saves 1.5 seconds after the last change. It leaves new, deleted and conflicting files and the settings file to the user.
+- **Settings** (`config.json`: `line_numbers`, `colors`, `text_width`, `auto_save`) and recent files are kept in `%APPDATA%\rise`, or the matching folder on macOS and Linux.
 - **Git:** the project goes on GitHub, and you run every git command. At the end of each step I give you the commands to copy, with messages tagged `feat:`, `fix:`, `docs:`, `test:`, `chore:` and so on. I never run git myself.

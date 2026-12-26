@@ -16,6 +16,12 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2026-12-26: Typed into a shell instead of the app
+- Happened: a test sent its text before `rise` had started, so the text went to the shell.
+- Cause: it waited a fixed 4 seconds instead of looking at the screen.
+- Rule: before sending keys to a pane, wait until the screen shows the state you expect. After a mix-up, use a new pane.
+- Guard: none
+
 ## 2026-12-26: Measured somebody else's process
 - Happened: memory was measured for every process named `rise`, which was the user's own open window, while the build under test had not even started.
 - Cause: processes were picked by name, and nothing checked that the app had started.
