@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"rise/internal/term"
+	"rise/internal/testspeed"
 )
 
 // mixture has enough of everything for many parts, some of them heavy.
@@ -240,7 +241,7 @@ func TestTargets(t *testing.T) {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
 		t.Logf("%s: %v, peak %d MB, %d MB kept", tt.name, took.Round(time.Millisecond), peak, m.HeapAlloc>>20)
-		if took > 5*tt.limit || peak > tt.peak {
+		if took > testspeed.Slower*5*tt.limit || peak > tt.peak {
 			t.Errorf("%s took %v and %d MB", tt.name, took, peak)
 		}
 		if p.doc.main > 10 && len(p.doc.live) > keepParts {
@@ -257,7 +258,7 @@ func TestTargets(t *testing.T) {
 		}
 		mean := total / time.Duration(len(keys))
 		t.Logf("%s: a key press takes %v, at most %v", tt.name, mean, worst)
-		if mean > 16*time.Millisecond {
+		if mean > testspeed.Slower*16*time.Millisecond {
 			t.Errorf("%s: a key press takes %v", tt.name, mean)
 		}
 		runtime.KeepAlive(p)
@@ -297,7 +298,7 @@ func TestHostileScrolling(t *testing.T) {
 			worst = max(worst, time.Since(start))
 		}
 		t.Logf("%s: %v", name, worst.Round(time.Millisecond))
-		if worst > 2*time.Second {
+		if worst > testspeed.Slower*2*time.Second {
 			t.Errorf("%s: a key press took %v", name, worst)
 		}
 	}

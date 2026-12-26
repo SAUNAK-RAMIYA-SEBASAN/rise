@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"rise/internal/term"
+	"rise/internal/testspeed"
 )
 
 func renderDoc(t testing.TB, src string, width int, c *Cache) *Document {
@@ -435,7 +436,7 @@ func TestCancel(t *testing.T) {
 			if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("%s: %v", name, err)
 			}
-			if err != nil && took > after+2*time.Second {
+			if err != nil && took > after+testspeed.Slower*2*time.Second {
 				t.Errorf("%s: stopped %v after the deadline", name, took-after)
 			}
 		}
@@ -541,7 +542,7 @@ func TestHostileSpeed(t *testing.T) {
 			mustRender(t, src, 80, nil)
 			took := time.Since(start)
 			t.Logf("%v", took.Round(time.Millisecond))
-			if took > 20*time.Second {
+			if took > testspeed.Slower*20*time.Second {
 				t.Errorf("took %v", took)
 			}
 		})

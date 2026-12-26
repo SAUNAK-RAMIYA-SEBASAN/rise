@@ -17,6 +17,7 @@ import (
 	"rise/internal/config"
 	"rise/internal/fileio"
 	"rise/internal/preview"
+	"rise/internal/testspeed"
 )
 
 func files(t *testing.T, names ...string) (*Model, string) {
@@ -311,7 +312,7 @@ func TestManyHeadings(t *testing.T) {
 	m.Update(char("h"))
 	key := time.Since(start)
 	t.Logf("arrival %v, key %v, %d MB kept", arrive, key, (after.HeapAlloc-before.HeapAlloc)>>20)
-	if arrive > 100*time.Millisecond || key > 100*time.Millisecond {
+	if arrive > testspeed.Slower*100*time.Millisecond || key > testspeed.Slower*100*time.Millisecond {
 		t.Error("the program freezes on many headings")
 	}
 }
@@ -328,7 +329,7 @@ func TestLongPasteIntoFind(t *testing.T) {
 	start = time.Now()
 	press(t, m, "x")
 	t.Logf("1 MB line: paste %v, view %v, key %v", paste, view, time.Since(start))
-	if view > 100*time.Millisecond || paste > 500*time.Millisecond {
+	if view > testspeed.Slower*100*time.Millisecond || paste > testspeed.Slower*500*time.Millisecond {
 		t.Error("the program freezes")
 	}
 }

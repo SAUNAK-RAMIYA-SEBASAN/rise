@@ -107,7 +107,8 @@ func TestFailedSaveKeepsOriginal(t *testing.T) {
 	// If the original vanished, the new text must survive somewhere.
 	_, err = save(p, "new", Format{}, look(t, p), func(_, dst string) error { os.Remove(dst); return fail })
 	left, _ := filepath.Glob(filepath.Join(filepath.Dir(p), ".rise-*"))
-	if err == nil || len(left) != 1 || !strings.Contains(err.Error(), left[0]) {
+	// Only the name, since Windows may write the folder in its short form.
+	if err == nil || len(left) != 1 || !strings.Contains(err.Error(), filepath.Base(left[0])) {
 		t.Fatalf("err %v, left %v", err, left)
 	}
 }

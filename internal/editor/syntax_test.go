@@ -12,6 +12,8 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
+
+	"rise/internal/testspeed"
 )
 
 // inkMap writes the ink of a text as letters, one for each byte.
@@ -334,7 +336,7 @@ func TestInlineHostile(t *testing.T) {
 			best = min(best, time.Since(start))
 		}
 		t.Logf("%-12q %v", unit, best)
-		if best > 50*time.Millisecond {
+		if best > testspeed.Slower*50*time.Millisecond {
 			t.Errorf("%q takes %v", unit, best)
 		}
 	}

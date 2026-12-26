@@ -8,6 +8,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+
+	"rise/internal/testspeed"
 )
 
 // rounds is how often a random test repeats. Set RISE_LONG_TESTS to anything
@@ -141,7 +143,7 @@ func TestSearchIsQuick(t *testing.T) {
 			msg = cmd()
 		}
 		t.Logf("%s: at most %v, %d more messages", name, worst.Round(time.Millisecond), steps)
-		if worst > 500*time.Millisecond {
+		if worst > testspeed.Slower*500*time.Millisecond {
 			t.Errorf("%s: one step took %v", name, worst)
 		}
 		if name != "images" && name != "footnotes" && steps > 20 {

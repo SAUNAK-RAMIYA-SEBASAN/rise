@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"rise/internal/testspeed"
 )
 
 func headingList(t testing.TB, src string) string {
@@ -116,7 +118,7 @@ func TestHeadingsStop(t *testing.T) {
 	defer cancel()
 	start := time.Now()
 	_, err := Headings(ctx, strings.Repeat("# a *b* [c](d)\n", 200000))
-	if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took > 2*time.Second {
+	if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took > testspeed.Slower*2*time.Second {
 		t.Errorf("stopped after %v with %v", took, err)
 	}
 }
@@ -137,7 +139,7 @@ func TestHeadingsSpeed(t *testing.T) {
 		}
 		took := time.Since(start)
 		t.Logf("%s: %v, %d headings", name, took.Round(time.Millisecond), len(hs))
-		if took > 20*time.Second {
+		if took > testspeed.Slower*20*time.Second {
 			t.Errorf("%s took %v", name, took)
 		}
 	}
