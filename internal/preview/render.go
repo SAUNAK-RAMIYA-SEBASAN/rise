@@ -25,6 +25,20 @@ import (
 // and code may use the full width.
 const maxTextWidth = 100
 
+// The output budget. A few bytes of Markdown can ask for a lot of output, such
+// as a table header that is repeated for every row, and running out of memory
+// ends the program. Costs are estimates of the memory a document keeps. The
+// budget grows with the file, so that plain text of any kind stays far from it.
+const (
+	budgetBase    = 40 << 20
+	budgetPerByte = 96
+	rowCost       = 32
+	spanCost      = 32
+	clusterCost   = 40 // per byte of text that is not all ASCII
+)
+
+const stopNote = "[Preview stops here: showing the rest would take too much memory]"
+
 // Options says how to render a document.
 type Options struct {
 	Width int // from Preview.ContentWidth
@@ -42,6 +56,8 @@ type block struct {
 	rows  []row
 	links []link
 	left  int32 // cells before the block, to center it
+
+	cost, peak int // of the output budget, once done and at most
 }
 
 func (b *block) size() int {
@@ -131,7 +147,7 @@ func render(ctx context.Context, src string, opt Options, cache *Cache, plain bo
 		}
 	}()
 
-	r := &layout{ctx: ctx, full: max(opt.Width, 1), plain: plain}
+	r := &layout{ctx: ctx, full: max(opt.Width, 1), plain: plain, limit: budgetBase + budgetPerByte*len(src)}
 	r.width = r.full
 	if !plain {
 		r.width = min(r.full, maxTextWidth)
@@ -146,7 +162,7 @@ func render(ctx context.Context, src string, opt Options, cache *Cache, plain bo
 		b := &block{left: int32(margin)}
 		for i, l := range strings.Split(strings.TrimRight(src[start:end], "\r\n"), "\n") {
 			l = strings.Clone(strings.TrimSuffix(l, "\r"))
-			b.rows = append(b.rows, hardWrap(l, r.width, sMuted, int32(i), r.tick)...)
+			b.rows = append(b.rows, r.hardWrap(l, r.width, sMuted, int32(i))...)
 		}
 		doc.add(b, 0)
 	}
@@ -155,6 +171,9 @@ func render(ctx context.Context, src string, opt Options, cache *Cache, plain bo
 	r.src, r.lines = body, newLineIndex(body)
 	root, pc := parse(ctx, body)
 	refs := refsKey(root, pc)
+	if guardOf(pc).full {
+		cache = nil
+	}
 
 	at := 0 // start of the current block's first line
 	var notes *east.FootnoteList
@@ -178,16 +197,23 @@ func render(ctx context.Context, src string, opt Options, cache *Cache, plain bo
 		var k cacheKey
 		if cache != nil {
 			k = cache.key(r.full, n.Kind().String(), refs, body[at:stop])
-			if b := cache.get(k); b != nil {
+			// A block that no longer fits is laid out again, to be cut short.
+			if b := cache.get(k); b != nil && r.cost+b.peak <= r.limit {
+				r.cost += b.cost
 				doc.add(b, base+line)
 				continue
 			}
 		}
 		b := r.top(n, line, margin)
+		doc.add(b, base+line)
+		if r.stopped() {
+			doc.addNote(ctx, r.width, margin)
+			doc.main = len(doc.blocks)
+			return doc, nil
+		}
 		if cache != nil {
 			cache.put(k, b)
 		}
-		doc.add(b, base+line)
 	}
 	doc.main = len(doc.blocks)
 
@@ -202,9 +228,24 @@ func render(ctx context.Context, src string, opt Options, cache *Cache, plain bo
 				first = false
 			}
 			doc.add(b, base+line)
+			if r.stopped() {
+				doc.addNote(ctx, r.width, margin)
+				break
+			}
 		}
 	}
 	return doc, nil
+}
+
+// addNote tells the reader that the document goes on after this point.
+func (d *Document) addNote(ctx context.Context, width, margin int) {
+	line := 0
+	if len(d.blocks) > 0 {
+		last := d.blocks[len(d.blocks)-1]
+		line = last.line + int(last.rows[len(last.rows)-1].line)
+	}
+	r := &layout{ctx: ctx, limit: budgetBase}
+	d.add(&block{rows: r.wrapRuns([]run{{text: stopNote, sty: sStrong}}, width), left: int32(margin)}, line)
 }
 
 // Plain renders src as text without escape codes or centering, for --print.
@@ -245,7 +286,60 @@ type layout struct {
 
 	base  int      // line where the current top-level block starts
 	links []string // targets in the current top-level block
+	rule  string   // the last horizontal rule drawn, since many are the same
+
+	// The output budget; see budgetBase.
+	limit, cost int
+	held        int // needed only until the current top-level block is done
+	peak        int // the most that cost and held have been together
+	need        int // like peak, for gathering text
+	from, until int // the budget that gathering started at and may reach
+	short       bool
+	hung        int // spans that containers will put before each row
 }
+
+func (r *layout) charge(n int) {
+	r.cost += n
+	r.peak = max(r.peak, r.cost+r.held)
+}
+
+func (r *layout) chargeRow() { r.charge(rowCost + r.hung*spanCost) }
+
+// passing notes n that are needed for a moment only.
+func (r *layout) passing(n int) { r.peak = max(r.peak, r.cost+r.held+n) }
+
+// refund takes back what was charged for output that is not kept.
+func (r *layout) refund(before int) { r.cost = before }
+
+// spent reports whether the budget was exceeded. From then on the layout
+// functions return early with what they have.
+func (r *layout) spent() bool { return r.peak > r.limit }
+
+// gather starts collecting the text of one paragraph or table, before any of
+// it is laid out. That may take only half of the budget that is left, so that
+// the start of the text can still be shown. It returns a function to end it.
+func (r *layout) gather() func() {
+	if r.until > 0 {
+		return func() {} // part of a table
+	}
+	r.from = r.cost + r.held
+	r.until = r.from + (r.limit-r.from)/2
+	return func() { r.until = 0 }
+}
+
+// room reports whether n more may be used while gathering.
+func (r *layout) room(n int) bool {
+	used := r.cost + r.held + n
+	if used > r.until {
+		r.short = true
+		return false
+	}
+	r.need = max(r.need, 2*used-r.from)
+	return true
+}
+
+// stopped reports whether nothing should follow what was gathered so far.
+func (r *layout) stopped() bool { return r.short || r.spent() }
 
 func (r *layout) tick() {
 	r.calls++
@@ -268,6 +362,8 @@ func (r *layout) lineOf(n ast.Node, fallback int32) int32 {
 // top renders a top-level block and decides where it sits horizontally.
 func (r *layout) top(n ast.Node, line, margin int) *block {
 	r.base, r.links = line, nil
+	before := r.cost
+	r.held, r.peak, r.need = 0, before, before
 	b := &block{left: int32(margin)}
 	switch n.Kind() {
 	case east.KindTable, ast.KindCodeBlock, ast.KindFencedCodeBlock:
@@ -283,13 +379,14 @@ func (r *layout) top(n ast.Node, line, margin int) *block {
 		b.rows = r.block(n, r.width, 0)
 	}
 	b.finish(r.links)
+	b.cost, b.peak = r.cost-before, max(r.peak, r.need)-before
 	return b
 }
 
 // blocks renders the children of a container, one blank row apart if loose.
 func (r *layout) blocks(parent ast.Node, width int, tight bool, depth int) []row {
 	var out []row
-	for c := parent.FirstChild(); c != nil; c = c.NextSibling() {
+	for c := parent.FirstChild(); c != nil && !r.stopped(); c = c.NextSibling() {
 		rows := r.block(c, width, depth)
 		if len(rows) == 0 {
 			continue
@@ -299,6 +396,7 @@ func (r *layout) blocks(parent ast.Node, width int, tight bool, depth int) []row
 			continue
 		}
 		if !tight {
+			r.chargeRow()
 			out = append(out, row{line: rows[0].line})
 		}
 		out = append(out, rows...)
@@ -313,7 +411,12 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 	case *ast.Heading:
 		return r.heading(n, width, line)
 	case *ast.ThematicBreak:
-		s := plainSpan(strings.Repeat("─", width), sRule)
+		if len(r.rule) != width*len("─") {
+			r.rule = strings.Repeat("─", width)
+			r.charge(len(r.rule))
+		}
+		r.charge(rowCost + spanCost)
+		s := plainSpan(r.rule, sRule)
 		return []row{{spans: []span{s}, w: s.w, line: line}}
 	case *ast.FencedCodeBlock:
 		return r.code(n.Lines(), string(n.Language(r.src)), width, line)
@@ -327,6 +430,8 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 			rows = append(rows, r.verbatim(segs, width, sMuted)...)
 		}
 		return rows
+	case *sourceBlock:
+		return r.verbatim(n.Lines(), width, 0)
 	case *mathBlock:
 		return r.mathBlock(n, width, line)
 	case *ast.Blockquote:
@@ -334,7 +439,9 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 			return r.blocks(n, width, false, depth+1)
 		}
 		bar := []span{plainSpan("▌ ", sQuote)}
+		r.hung++
 		rows := r.blocks(n, width-2, false, depth+1)
+		r.hung--
 		if len(rows) == 0 {
 			rows = []row{{line: line}}
 		}
@@ -355,7 +462,7 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 	if c := n.FirstChild(); c != nil && c.Type() == ast.TypeBlock {
 		return r.blocks(n, width, false, depth+1)
 	}
-	return wrapRuns(r.inline(n, 0, line), width, r.tick)
+	return r.wrapRuns(r.inline(n, 0, line), width)
 }
 
 // hang puts a marker before content that is indented to line up after it.
@@ -364,7 +471,9 @@ func (r *layout) hang(marker string, width int, line int32, content func(width i
 	m := plainSpan(marker, sAccent)
 	mw := int(m.w)
 	if width-mw >= r.min {
+		r.hung++
 		rows := content(width - mw)
+		r.hung--
 		if len(rows) == 0 {
 			rows = []row{{line: line}}
 		}
@@ -374,7 +483,7 @@ func (r *layout) hang(marker string, width int, line int32, content func(width i
 	if len(rows) > 0 && int(rows[0].w)+mw <= width {
 		return append(prefix(rows[:1:1], []span{m}, nil), rows[1:]...)
 	}
-	return append(hardWrap(strings.TrimRight(marker, " "), width, sAccent, line, r.tick), rows...)
+	return append(r.hardWrap(strings.TrimRight(marker, " "), width, sAccent, line), rows...)
 }
 
 func (r *layout) heading(n *ast.Heading, width int, line int32) []row {
@@ -383,7 +492,7 @@ func (r *layout) heading(n *ast.Heading, width int, line int32) []row {
 		mark := run{text: strings.Repeat("#", n.Level) + " ", sty: sHeading, line: line}
 		runs = append([]run{mark}, runs...)
 	}
-	rows := wrapRuns(runs, width, r.tick)
+	rows := r.wrapRuns(runs, width)
 	if len(rows) == 0 || n.Level > 2 {
 		return rows
 	}
@@ -403,8 +512,11 @@ func (r *layout) heading(n *ast.Heading, width int, line int32) []row {
 func (r *layout) verbatim(lines *text.Segments, width int, sty style) []row {
 	var out []row
 	for i := range lines.Len() {
+		if r.spent() {
+			break
+		}
 		seg := lines.At(i)
-		out = append(out, hardWrap(lineText(seg.Value(r.src)), width, sty, r.lineAt(seg.Start), r.tick)...)
+		out = append(out, r.hardWrap(lineText(seg.Value(r.src)), width, sty, r.lineAt(seg.Start))...)
 	}
 	return out
 }
@@ -424,17 +536,22 @@ func (r *layout) code(lines *text.Segments, label string, width int, line int32)
 		if framed {
 			top = strings.TrimRight("╭─ "+label, " ")
 		}
-		out = hardWrap(top, width, sMuted, line, r.tick)[:1]
+		out = r.hardWrap(top, width, sMuted, line)[:1]
 	}
 	if !framed {
 		return append(out, r.verbatim(lines, width, sCode)...)
 	}
 	edge := []span{plainSpan("│ ", sMuted)}
 	more := []span{plainSpan("┊ ", sMuted)}
+	r.hung++
+	defer func() { r.hung-- }()
 	for i := range lines.Len() {
+		if r.spent() {
+			return out
+		}
 		seg := lines.At(i)
 		line = r.lineAt(seg.Start)
-		rows := hardWrap(lineText(seg.Value(r.src)), width-2, sCode, line, r.tick)
+		rows := r.hardWrap(lineText(seg.Value(r.src)), width-2, sCode, line)
 		out = append(out, prefix(rows, edge, more)...)
 	}
 	return append(out, row{spans: []span{plainSpan("╰─", sMuted)}, w: 2, line: line})
@@ -448,7 +565,7 @@ func (r *layout) mathBlock(n *mathBlock, width int, line int32) []row {
 		return r.verbatim(n.Lines(), width, sMath)
 	}
 	safe, cl := safeText(out)
-	rows := wrapRuns([]run{{text: safe, clusters: cl, sty: sMath | sVerbatim, line: line}}, max(width-4, r.min), r.tick)
+	rows := r.wrapRuns([]run{{text: safe, clusters: cl, sty: sMath | sVerbatim, line: line}}, max(width-4, r.min))
 	if width-4 >= r.min {
 		rows = prefix(rows, []span{spaces(4)}, []span{spaces(4)})
 	}
@@ -463,7 +580,7 @@ func (r *layout) list(n *ast.List, width, depth int) []row {
 	digits := len(strconv.Itoa(n.Start + max(n.ChildCount()-1, 0)))
 	num := n.Start
 	var out []row
-	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+	for c := n.FirstChild(); c != nil && !r.stopped(); c = c.NextSibling() {
 		line := r.lineOf(c, 0)
 		marker := bullet
 		if n.IsOrdered() {
@@ -484,6 +601,7 @@ func (r *layout) list(n *ast.List, width, depth int) []row {
 			return r.blocks(c, w, n.IsTight, depth+1)
 		})
 		if !n.IsTight && len(out) > 0 {
+			r.chargeRow()
 			out = append(out, row{line: line})
 		}
 		out = append(out, rows...)
@@ -502,14 +620,14 @@ func taskBox(item ast.Node) *east.TaskCheckBox {
 
 func (r *layout) definitions(n ast.Node, width, depth int) []row {
 	var out []row
-	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+	for c := n.FirstChild(); c != nil && !r.stopped(); c = c.NextSibling() {
 		line := r.lineOf(c, 0)
 		desc, ok := c.(*east.DefinitionDescription)
 		if !ok {
 			if _, after := c.PreviousSibling().(*east.DefinitionDescription); after {
 				out = append(out, row{line: line})
 			}
-			out = append(out, wrapRuns(r.inline(c, sStrong, line), width, r.tick)...)
+			out = append(out, r.wrapRuns(r.inline(c, sStrong, line), width)...)
 			continue
 		}
 		out = append(out, r.hang(": ", width, line, func(w int) []row {
@@ -526,6 +644,7 @@ type rawRun struct {
 	sty        style
 	link, line int32
 	brk        bool
+	wide       bool // not all ASCII, so it will need clusters
 }
 
 // inliner flattens inline nodes into runs over one shared buffer.
@@ -537,6 +656,7 @@ type inliner struct {
 }
 
 func (r *layout) inline(n ast.Node, sty style, line int32) []run {
+	defer r.gather()()
 	in := &inliner{r: r, line: line}
 	in.children(n, sty, 0)
 	all := string(in.buf)
@@ -552,6 +672,29 @@ func (r *layout) inline(n ast.Node, sty style, line int32) []run {
 
 // add appends raw text. Line endings and tabs become single spaces.
 func (in *inliner) add(b []byte, sty style, link int32) {
+	if len(b) == 0 || in.r.stopped() {
+		return
+	}
+	var last *rawRun // the run that b continues, if any
+	if n := len(in.runs); n > 0 {
+		if x := &in.runs[n-1]; !x.brk && x.sty == sty && x.link == link && x.line == in.line {
+			last = x
+		}
+	}
+	extra, wide := 0, last != nil && last.wide
+	if wide {
+		extra = clusterCost * len(b)
+	} else if bytes.ContainsFunc(b, func(r rune) bool { return r < 0x20 || r > 0x7e }) {
+		wide, extra = true, clusterCost*len(b)
+		if last != nil {
+			extra += clusterCost * (last.end - last.start)
+		}
+	}
+	if !in.r.room(len(b) + extra) {
+		return
+	}
+	in.r.held += extra
+	in.r.charge(len(b))
 	start := len(in.buf)
 	for i, c := range b {
 		switch {
@@ -565,14 +708,11 @@ func (in *inliner) add(b []byte, sty style, link int32) {
 	if len(in.buf) == start {
 		return
 	}
-	if n := len(in.runs); n > 0 {
-		last := &in.runs[n-1]
-		if !last.brk && last.sty == sty && last.link == link && last.line == in.line {
-			last.end = len(in.buf)
-			return
-		}
+	if last != nil {
+		last.end, last.wide = len(in.buf), wide
+		return
 	}
-	in.runs = append(in.runs, rawRun{start, len(in.buf), sty, link, in.line, false})
+	in.runs = append(in.runs, rawRun{start: start, end: len(in.buf), sty: sty, link: link, line: in.line, wide: wide})
 }
 
 func (in *inliner) str(s string, sty style, link int32) { in.add([]byte(s), sty, link) }
@@ -678,8 +818,12 @@ func (in *inliner) marked(n ast.Node, mark string, sty style, link int32) {
 
 // link shows the target after the text unless they are the same.
 func (in *inliner) link(n ast.Node, dest []byte, sty style) {
+	if in.r.stopped() || !in.r.room(len(dest)) {
+		return
+	}
 	var id int32
 	if len(dest) > 0 {
+		in.r.charge(len(dest))
 		in.r.links = append(in.r.links, string(dest))
 		id = int32(len(in.r.links))
 	}

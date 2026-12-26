@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -13,7 +14,14 @@ import (
 	"rise/internal/fileio"
 )
 
-// run feeds msg to m, then every message its commands produce, except timers.
+// newModel returns a model whose timers never fire, so tests do not wait.
+func newModel(f *fileio.File) *Model {
+	m := New(f)
+	m.later = func(time.Duration, tea.Msg) tea.Cmd { return nil }
+	return m
+}
+
+// run feeds msg to m, then every message its commands produce.
 func run(t *testing.T, m *Model, msg tea.Msg) (quit bool) {
 	t.Helper()
 	queue := []tea.Msg{msg}
@@ -23,7 +31,7 @@ func run(t *testing.T, m *Model, msg tea.Msg) (quit bool) {
 		}
 		msg, queue = queue[0], queue[1:]
 		switch msg := msg.(type) {
-		case nil, clearNoticeMsg, countTickMsg:
+		case nil:
 			continue
 		case tea.QuitMsg:
 			return true
@@ -74,7 +82,7 @@ func open(t *testing.T, text string) (*Model, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := New(f)
+	m := newModel(f)
 	run(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	return m, p
 }
@@ -83,7 +91,7 @@ func screen(m *Model) string { return ansi.Strip(m.View().Content) }
 
 func TestScreenAlwaysFits(t *testing.T) {
 	m, _ := open(t, "# Title\n\n漢字 text "+strings.Repeat("word ", 60)+"\n\n- [ ] a\n")
-	for _, d := range []dialog{dialogNone, dialogHelp, dialogUnsaved, dialogSaveAs} {
+	for _, d := range []dialog{dialogNone, dialogHelp, dialogUnsaved, dialogSaveAs, dialogWait} {
 		for _, md := range []mode{modeEdit, modePreview} {
 			for _, w := range []int{1, 2, 5, 11, 17, 18, 19, 40, 80, 200} {
 				for _, h := range []int{1, 2, 3, 4, 10, 50} {
@@ -181,7 +189,7 @@ func TestEditDuringSaveStaysDirty(t *testing.T) {
 }
 
 func TestUntitledAsksForName(t *testing.T) {
-	m := New(&fileio.File{})
+	m := newModel(&fileio.File{})
 	run(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	press(t, m, "h", "ctrl+s")
 	if m.dialog != dialogSaveAs {
@@ -191,7 +199,7 @@ func TestUntitledAsksForName(t *testing.T) {
 	os.WriteFile(taken, []byte("keep"), 0o644)
 	m.input.SetValue(taken)
 	press(t, m, "enter")
-	if m.dialog != dialogSaveAs || m.inputErr == "" {
+	if m.dialog != dialogSaveAs || m.inputErr == "" || m.input.Value() != taken {
 		t.Fatal("a taken name was accepted")
 	}
 	if got, _ := os.ReadFile(taken); string(got) != "keep" {

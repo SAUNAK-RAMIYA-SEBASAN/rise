@@ -274,6 +274,14 @@ func (m *Model) dialogBox() (box string, cx, cy int) {
 	case dialogUnsaved:
 		title = "Unsaved changes"
 		lines = []string{"Save them first?", "", "S  Save", "D  Discard changes", "Esc  Go back"}
+	case dialogWait:
+		title = "Saving…"
+		lines = []string{"Esc  Go back"}
+		if m.loading {
+			title = "Opening…"
+		} else if m.then.quit {
+			lines = append(lines, "Ctrl+Q  Quit without waiting; this save may be lost")
+		}
 	case dialogSaveAs:
 		title = "Save as"
 		lines = []string{m.input.View(), "", m.theme.Muted.Render("Enter saves, Esc cancels")}

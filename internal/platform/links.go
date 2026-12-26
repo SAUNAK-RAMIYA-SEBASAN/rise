@@ -4,6 +4,7 @@ package platform
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ var ErrUnsafeLink = errors.New("this kind of link is not opened")
 // to the system, and "" otherwise.
 func WebURL(target string) string {
 	if strings.ContainsFunc(target, func(r rune) bool {
-		return unicode.IsControl(r) || unicode.IsSpace(r) || strings.ContainsRune("\"'`<>|^\\", r)
+		return unicode.IsControl(r) || unicode.IsSpace(r) || strings.ContainsRune("\"`<>|^\\", r)
 	}) {
 		return ""
 	}
@@ -32,14 +33,28 @@ func WebURL(target string) string {
 	switch strings.ToLower(u.Scheme) {
 	case "http", "https":
 		if u.Host != "" {
-			return u.String()
+			return escape(target)
 		}
 	case "mailto":
 		if u.Opaque != "" {
-			return u.String()
+			return escape(target)
 		}
 	}
 	return ""
+}
+
+// escape percent-encodes only non-ASCII bytes, so the address opened is the
+// address shown. url.URL.String would also rewrite escapes such as %2F.
+func escape(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x80 {
+			b.WriteByte(s[i])
+		} else {
+			fmt.Fprintf(&b, "%%%02X", s[i])
+		}
+	}
+	return b.String()
 }
 
 // LocalFile resolves a relative link found in a file inside dir. It accepts
@@ -70,12 +85,26 @@ func LocalFile(dir, target string) (string, error) {
 	default:
 		return "", ErrUnsafeLink
 	}
-	path := filepath.Join(dir, filepath.FromSlash(name))
-	info, err := os.Stat(path)
+	// Refuse symbolic links and junctions on the way: they could lead to
+	// another kind of file, or to a network share. Lstat does not follow them.
+	path := dir
+	var info os.FileInfo
+	for _, part := range strings.Split(name, "/") {
+		path = filepath.Join(path, part)
+		if part == "" || part == "." || part == ".." {
+			continue
+		}
+		if info, err = os.Lstat(path); err != nil {
+			break
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return "", ErrUnsafeLink
+		}
+	}
 	if err != nil {
 		return "", errors.New("linked file not found")
 	}
-	if !info.Mode().IsRegular() {
+	if info == nil || !info.Mode().IsRegular() {
 		return "", ErrUnsafeLink
 	}
 	return path, nil

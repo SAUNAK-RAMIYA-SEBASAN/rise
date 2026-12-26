@@ -116,6 +116,7 @@ func randomText(rng *rand.Rand, n int) string {
 }
 
 func TestWrapCoversHostileText(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewSource(2))
 	for range 3000 {
 		wrapped(t, randomText(rng, 40), 1+rng.Intn(30))
@@ -123,6 +124,7 @@ func TestWrapCoversHostileText(t *testing.T) {
 }
 
 func TestLayoutUpdateMatchesFullWrap(t *testing.T) {
+	t.Parallel()
 	for seed := range int64(8) {
 		t.Run("", func(t *testing.T) {
 			t.Parallel()

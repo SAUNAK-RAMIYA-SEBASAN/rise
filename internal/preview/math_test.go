@@ -50,6 +50,18 @@ func TestMathText(t *testing.T) {
 		`A \cup B \subseteq C`:   "A ∪ B ⊆ C",
 		``:                       "",
 		`3.14`:                   "3.14",
+		`{2^3}^2`:                "(2³)²",
+		`{x^2}^3`:                "(x²)³",
+		`{a_1}_2`:                "(a₁)₂",
+		`{{x^2}}^3`:              "(x²)³",
+		`{ab}^2`:                 "(ab)²",
+		`{a+b}^2`:                "(a + b)²",
+		`{x'}^2`:                 "(x′)²",
+		`{x}^2`:                  "x²",
+		`{12}^2`:                 "12²",
+		`{}^2H`:                  "²H",
+		`{x^2}y`:                 "x²y",
+		`\frac{x^2}{y}`:          "x²/y",
 	} {
 		if got, ok := mathText(src); !ok || got != want {
 			t.Errorf("%s = %q, %v; want %q", src, got, ok, want)

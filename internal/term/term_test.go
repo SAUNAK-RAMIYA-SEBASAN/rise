@@ -3,6 +3,7 @@ package term
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
@@ -60,6 +61,30 @@ func TestClusters(t *testing.T) {
 		if pos != len(c.in) {
 			t.Errorf("%q: covered %d of %d bytes", c.in, pos, len(c.in))
 		}
+	}
+}
+
+func TestClusterSizeIsBounded(t *testing.T) {
+	s := "a" + strings.Repeat("\u0301", 1<<19)
+	start := time.Now()
+	pos := 0
+	for _, c := range Clusters(s, 0) {
+		if c.Start != pos || c.End-c.Start > maxCluster || !utf8.ValidString(s[c.Start:c.End]) {
+			t.Fatalf("bad cluster %d-%d", c.Start, c.End)
+		}
+		pos = c.End
+	}
+	if pos != len(s) {
+		t.Fatalf("covered %d of %d", pos, len(s))
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+}
+
+func TestClean(t *testing.T) {
+	if got := Clean("a\x00b\xed\xa0\xbdc漢"); got != "a\ufffdb\ufffdc漢" {
+		t.Fatalf("%q", got)
 	}
 }
 

@@ -47,10 +47,19 @@ func newLayout(b *buffer, start, end, width int) *layout {
 // fill adds rows after the last one until the line ends, or until stop, called
 // with each new row, returns true.
 func (l *layout) fill(b *buffer, start, end, width int, stop func(row) bool) {
+	ahead := lookahead{b: b, end: end, size: 1024}
 	for {
 		i := len(l.rows) - 1
-		cs, next := l.row(b, start, end, width, i)
-		l.total = l.rows[i].col + len(cs)
+		pos := start + l.rows[i].off
+		room := width - l.indent(i)
+		n := asciiRow(ahead.at(pos, room+3), room, start+l.prefix-pos)
+		next := pos + n
+		if n == 0 {
+			var cs []term.Cluster
+			cs, next = l.row(b, start, end, width, i)
+			n = len(cs)
+		}
+		l.total = l.rows[i].col + n
 		if next >= end {
 			return
 		}
@@ -60,6 +69,53 @@ func (l *layout) fill(b *buffer, start, end, width int, stop func(row) bool) {
 		}
 		l.rows = append(l.rows, r)
 	}
+}
+
+// lookahead reads forward through a line in growing pieces, because finding a
+// place in the buffer for every row would be slow in a very long line.
+type lookahead struct {
+	b    *buffer
+	end  int // of the line
+	size int // of the next piece
+	pos  int // where text starts
+	text string
+}
+
+// at returns up to n bytes from pos, fewer only at the end of the line.
+func (a *lookahead) at(pos, n int) string {
+	n = min(n, a.end-pos)
+	if pos < a.pos || pos+n > a.pos+len(a.text) {
+		a.pos = pos
+		a.text = a.b.slice(pos, min(a.end, pos+max(n, a.size)))
+		a.size = min(2*a.size, 1<<16)
+	}
+	return a.text[pos-a.pos:][:n]
+}
+
+// asciiRow does the work of fillRow for a row of printable ASCII, where every
+// byte is one cell, without building clusters. s is the text from the start of
+// the row, at least room+3 bytes unless the line ends sooner. It returns the
+// length of the row, or 0 when fillRow has to decide.
+func asciiRow(s string, room, minBreak int) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] > '~' {
+			return 0
+		}
+	}
+	switch {
+	case room < 1:
+		return 0
+	case len(s) <= room:
+		return len(s)
+	case s[room] == ' ': // hangs after the full row
+		return room + 1
+	}
+	for i := room; i > 0 && i > minBreak; i-- {
+		if s[i-1] == ' ' {
+			return i
+		}
+	}
+	return room
 }
 
 // row returns the clusters of row i, with byte ranges counted from the start of

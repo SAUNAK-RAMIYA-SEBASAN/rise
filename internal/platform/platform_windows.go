@@ -25,6 +25,7 @@ var (
 	emptyClipboard   = user32.NewProc("EmptyClipboard")
 	getClipboardData = user32.NewProc("GetClipboardData")
 	setClipboardData = user32.NewProc("SetClipboardData")
+	clipboardSeq     = user32.NewProc("GetClipboardSequenceNumber")
 )
 
 const (
@@ -132,4 +133,10 @@ func WriteClipboard(text string) error {
 		}
 		return nil // the system owns h now
 	})
+}
+
+// ClipboardSequence changes whenever any program changes the clipboard.
+func ClipboardSequence() uint32 {
+	n, _, _ := clipboardSeq.Call()
+	return uint32(n)
 }

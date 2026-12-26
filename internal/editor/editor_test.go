@@ -3,6 +3,7 @@ package editor
 import (
 	"fmt"
 	"math/rand"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -140,6 +141,7 @@ func allControls() string {
 }
 
 func TestViewIsSafeAndExactAtEverySize(t *testing.T) {
+	t.Parallel()
 	texts := []string{
 		"", "a", "no final newline", "a\nb\n", "a\r\nb\r\n", "a\r\nb\nc\rd\r\n", hostile, allControls(),
 		"- item one two three\n> quote four five six\n", strings.Repeat("世界", 50), strings.Repeat("👩‍💻", 30),
@@ -729,6 +731,7 @@ func TestScrollbar(t *testing.T) {
 }
 
 func TestOneMegabyteLine(t *testing.T) {
+	t.Parallel()
 	for _, unit := range []string{"x", "word ", "世", "👩‍💻", "\x1b"} {
 		t.Run(fmt.Sprintf("%q", unit), func(t *testing.T) {
 			t.Parallel()
@@ -760,7 +763,7 @@ func TestRandomEditing(t *testing.T) {
 		"shift+end", "ctrl+shift+left", "ctrl+shift+right", "shift+pgdown", "enter", "tab",
 		"backspace", "backspace", "delete", "delete", "ctrl+backspace", "ctrl+delete", "ctrl+z", "ctrl+z", "ctrl+y",
 	}
-	for seed := range int64(150) {
+	run := func(t *testing.T, seed int64) {
 		rng := rand.New(rand.NewSource(seed))
 		start := ""
 		for range rng.Intn(12) {
@@ -811,7 +814,7 @@ func TestRandomEditing(t *testing.T) {
 			}
 			for line, l := range e.m.layouts {
 				s, end := e.m.buf.lineBounds(line)
-				if want := newLayout(e.m.buf, s, end, e.m.width); fmt.Sprint(*l) != fmt.Sprint(*want) {
+				if want := newLayout(e.m.buf, s, end, e.m.width); !reflect.DeepEqual(l, want) {
 					t.Fatalf("seed %d %v: stale wrap of line %d", seed, log, line)
 				}
 			}
@@ -831,6 +834,12 @@ func TestRandomEditing(t *testing.T) {
 			press(e, "ctrl+y")
 			wantText(t, e, steps[i])
 		}
+	}
+	for seed := range int64(150) {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel()
+			run(t, seed)
+		})
 	}
 }
 
@@ -884,6 +893,23 @@ func Benchmark25MBOnlyNewlinesType(b *testing.B) {
 	benchKeys(b, strings.Repeat("\n", 25<<20), typeOne)
 }
 
+// proseLine is one line of words with varied lengths. After an edit its rows
+// soon break in the old places again, as in real text.
+func proseLine(size int) string {
+	rng := rand.New(rand.NewSource(1))
+	var sb strings.Builder
+	for sb.Len() < size {
+		sb.WriteString("wordwordword"[:1+rng.Intn(12)] + " ")
+	}
+	return sb.String()
+}
+
+func Benchmark1MBProseLineType(b *testing.B) { benchKeys(b, proseLine(1<<20), typeOne) }
+
+func Benchmark25MBProseLineType(b *testing.B) { benchKeys(b, proseLine(25<<20), typeOne) }
+
+// The next two are the worst case: with one word repeated, an edit moves every
+// later row break, so the rest of the line is wrapped again on each key.
 func Benchmark1MBLineType(b *testing.B) {
 	benchKeys(b, strings.Repeat("word ", 1<<20/5), typeOne)
 }

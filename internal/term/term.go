@@ -6,6 +6,7 @@ package term
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -46,6 +47,29 @@ func Safe(s string) string {
 	return s
 }
 
+// maxCluster is the most bytes one cluster may span. The longest real emoji
+// sequences are under 60. Without a limit, a letter followed by a megabyte of
+// accents would be a single unit that is measured again on every key press.
+const maxCluster = 256
+
+func firstCluster(s string) string {
+	if len(s) > maxCluster {
+		n := maxCluster
+		for n > maxCluster-utf8.UTFMax && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n]
+	}
+	first, _, _, _ := uniseg.FirstGraphemeClusterInString(s, -1)
+	return first
+}
+
+// Clean makes pasted or typed text storable: invalid UTF-8 and NUL, which
+// would make the saved file unreadable, become U+FFFD.
+func Clean(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\ufffd"), "\x00", "\ufffd")
+}
+
 // Cluster is one user-visible character of a line.
 type Cluster struct {
 	Start, End int    // byte range in the string given to Clusters
@@ -63,8 +87,7 @@ func Clusters(s string, startCol int) []Cluster {
 		n := 1
 		// A printable ASCII byte followed by another ASCII byte stands alone.
 		if c := s[i]; c < 0x20 || c > 0x7e || i+1 < len(s) && s[i+1] >= 0x80 {
-			first, _, _, _ := uniseg.FirstGraphemeClusterInString(s[i:], -1)
-			n = len(first)
+			n = len(firstCluster(s[i:]))
 		}
 		c := Cluster{Start: i, End: i + n, Text: s[i : i+n], Width: 1}
 		switch {

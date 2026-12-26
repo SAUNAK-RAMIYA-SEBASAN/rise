@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
 
@@ -125,7 +126,7 @@ func decode(data []byte) (string, Format, error) {
 	default:
 		text = string(data)
 	}
-	if !utf8.ValidString(text) || bytes.IndexByte([]byte(text), 0) >= 0 {
+	if !storable(text) {
 		return "", Format{}, ErrNotText
 	}
 	// Refuse anything that would not be written back identically.
@@ -133,6 +134,11 @@ func decode(data []byte) (string, Format, error) {
 		return "", Format{}, ErrNotText
 	}
 	return text, format, nil
+}
+
+// storable reports whether Load would accept text again after a save.
+func storable(text string) bool {
+	return utf8.ValidString(text) && strings.IndexByte(text, 0) < 0
 }
 
 func decode16(data []byte, order binary.ByteOrder) string {
@@ -170,12 +176,16 @@ func encode(text string, format Format) []byte {
 
 // Save writes text to path through a temporary file in the same folder, so an
 // interrupted save leaves the previous contents in place. With create set it
-// refuses to replace a file that already exists.
+// refuses to replace a file that already exists. Because the file is replaced,
+// other hard links to it keep the old contents.
 func Save(path, text string, format Format, create bool) error {
 	return save(path, text, format, create, platform.Replace)
 }
 
 func save(path, text string, format Format, create bool, replace func(tmp, dst string) error) (err error) {
+	if !storable(text) {
+		return errors.New("the text contains characters that cannot be saved")
+	}
 	data := encode(text, format)
 	if len(data) > MaxSize {
 		return ErrTooLarge // it could not be opened again

@@ -23,9 +23,21 @@ type tableRow struct {
 	line  int32
 }
 
+func (tr *tableRow) dropClusters() {
+	for _, c := range tr.cells {
+		for i := range c.runs {
+			if x := &c.runs[i]; x.clusters != nil {
+				x.clusters, x.wide = nil, true
+			}
+		}
+	}
+}
+
 func (r *layout) table(n *east.Table, width int, line int32) []row {
 	var rows []tableRow
-	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+	held := r.held
+	defer r.gather()()
+	for c := n.FirstChild(); c != nil && !r.stopped(); c = n.FirstChild() {
 		sty := style(0)
 		if len(rows) == 0 {
 			sty = sStrong
@@ -36,7 +48,16 @@ func (r *layout) table(n *east.Table, width int, line int32) []row {
 		for tc := c.FirstChild(); tc != nil; tc = tc.NextSibling() {
 			tr.cells = append(tr.cells, r.cell(tc, sty, line))
 		}
+		if len(rows) > 0 {
+			// The header stays as it is, since a list repeats it. The clusters
+			// of all other cells would take most of the memory.
+			tr.dropClusters()
+			r.held = held
+		} else {
+			held = r.held
+		}
 		rows = append(rows, tr)
+		n.RemoveChild(n, c) // frees the nodes, which take more than our cells
 	}
 	if len(rows) == 0 || len(rows[0].cells) == 0 {
 		return nil
@@ -53,6 +74,9 @@ func (r *layout) table(n *east.Table, width int, line int32) []row {
 	}
 	var out []row
 	for i, tr := range rows {
+		if r.spent() {
+			break
+		}
 		out = append(out, r.tableRow(tr, widths)...)
 		if i == 0 {
 			var b strings.Builder
@@ -77,9 +101,11 @@ func (r *layout) cell(n ast.Node, sty style, line int32) cell {
 	for i := range c.runs {
 		c.runs[i].line = line
 	}
-	for _, row := range wrapRuns(c.runs, unwrapped, r.tick) {
+	before := r.cost
+	for _, row := range r.wrapRuns(c.runs, unwrapped) {
 		c.width = max(c.width, int(row.w))
 	}
+	r.refund(before) // only measured
 	return c
 }
 
@@ -129,17 +155,24 @@ func shrink(widths []int, avail int) bool {
 func (r *layout) tableRow(tr tableRow, widths []int) []row {
 	cells := make([][]row, len(widths))
 	height := 1
+	before := r.cost
 	for i := range widths {
 		if i < len(tr.cells) {
-			cells[i] = wrapRuns(tr.cells[i].runs, widths[i], r.tick)
+			cells[i] = r.wrapRuns(tr.cells[i].runs, widths[i])
 			height = max(height, len(cells[i]))
 		}
 	}
-	out := make([]row, height)
-	for y := range out {
+	r.refund(before) // the spans are counted again below
+	var out []row
+	for y := range height {
+		if y > 0 && r.spent() {
+			break
+		}
+		r.chargeRow()
 		o := row{line: tr.line}
 		add := func(s span) {
 			if s.w > 0 {
+				r.charge(spanCost)
 				o.spans = append(o.spans, s)
 				o.w += s.w
 			}
@@ -163,13 +196,14 @@ func (r *layout) tableRow(tr tableRow, widths []int) []row {
 				}
 			}
 			add(spaces(before))
+			r.charge(spanCost * len(c.spans))
 			o.spans = append(o.spans, c.spans...)
 			o.w += c.w
 			if i < len(widths)-1 {
 				add(spaces(free - before))
 			}
 		}
-		out[y] = o
+		out = append(out, o)
 	}
 	return out
 }
@@ -181,16 +215,23 @@ func (r *layout) tableAsList(rows []tableRow, width int) []row {
 	if len(rows) == 1 {
 		var out []row
 		for _, c := range head.cells {
-			out = append(out, wrapRuns(c.runs, width, r.tick)...)
+			out = append(out, r.wrapRuns(c.runs, width)...)
 		}
 		return out
 	}
 	var out []row
 	for i, tr := range rows[1:] {
+		if r.spent() {
+			break
+		}
 		if i > 0 {
+			r.chargeRow()
 			out = append(out, row{line: tr.line})
 		}
 		for j, c := range tr.cells {
+			if r.spent() {
+				break
+			}
 			var runs []run
 			if j < len(head.cells) {
 				runs = append(runs, head.cells[j].runs...)
@@ -199,7 +240,7 @@ func (r *layout) tableAsList(rows []tableRow, width int) []row {
 				runs[k].line = tr.line
 			}
 			runs = append(runs, run{text: ": ", sty: sStrong, line: tr.line})
-			out = append(out, wrapRuns(append(runs, c.runs...), width, r.tick)...)
+			out = append(out, r.wrapRuns(append(runs, c.runs...), width)...)
 		}
 	}
 	return out

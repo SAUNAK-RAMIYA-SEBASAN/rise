@@ -23,6 +23,28 @@ func TestWebURL(t *testing.T) {
 	}
 }
 
+func TestWebURLKeepsTheAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://en.wikipedia.org/wiki/Rubik's_Cube": "https://en.wikipedia.org/wiki/Rubik's_Cube",
+		"https://a.com/a%2Fb/\u00fc":                 "https://a.com/a%2Fb/%C3%BC",
+	} {
+		if got := WebURL(in); got != want {
+			t.Errorf("%q became %q", in, got)
+		}
+	}
+}
+
+func TestLocalFileRefusesLinks(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "secret.env"), nil, 0o644)
+	if err := os.Symlink("secret.env", filepath.Join(dir, "a.md")); err != nil {
+		t.Skip("cannot create links here:", err)
+	}
+	if got, err := LocalFile(dir, "a.md"); err == nil {
+		t.Errorf("followed a link to %q", got)
+	}
+}
+
 func TestLocalFile(t *testing.T) {
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "sub", "folder.md"), 0o755)

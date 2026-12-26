@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ const (
 	dialogHelp
 	dialogUnsaved // save, discard or cancel before m.then
 	dialogSaveAs
+	dialogWait // blocks editing until a save or load that m.then or m.loading needs is done
 )
 
 // after is what to do once unsaved changes are dealt with.
@@ -53,6 +55,7 @@ type (
 	loadedMsg struct {
 		file *fileio.File
 		err  error
+		id   int
 	}
 	renderedMsg struct {
 		id  int
@@ -68,12 +71,16 @@ type (
 		version uint64
 		stats   stats
 	}
-	pastedMsg struct {
-		doc  int
-		text string
-		err  error
+	// clipMsg ends the clipboard operation with that id.
+	clipMsg struct {
+		id    int
+		paste bool
+		text  string
+		seq   uint32
+		err   error
 	}
-	noticeMsg struct {
+	clipTimeoutMsg int
+	noticeMsg      struct {
 		text string
 		bad  bool
 	}
@@ -83,6 +90,7 @@ type (
 // Model is the whole program.
 type Model struct {
 	theme         term.Theme
+	later         func(time.Duration, tea.Msg) tea.Cmd // sends a message after a delay
 	width, height int
 	mode          mode
 	reading       bool // preview without the bars
@@ -101,19 +109,35 @@ type Model struct {
 	rendered     bool // the preview holds a document for this file
 	renderedVer  uint64
 	renderedW    int
-	pendingLine  int // where to scroll once the render arrives, or -1
-	previewStart int // the preview's top line when it was last opened
+	failed       bool // that render failed; do not repeat it
+	pendingLine  int  // where to scroll once the render arrives, or -1
+	previewStart int  // the preview's top line when it was last opened
 
 	dialog   dialog
 	then     after
 	input    textinput.Model
 	inputErr string
 	helpTop  int
+	quitting bool // decided; nothing may change any more
 	saving   bool
+	savingV  uint64
+	again    bool // save once more when the current save ends
+	discard  bool // carry out m.then without saving newer changes
 	loading  bool
+	loadID   int  // a load that was given up has an older id
+	taken    bool // the file's name turned out to exist, so ask for another
 	dragging bool
 
-	clip     string
+	// While the clipboard is in use, input waits in held, so that keys pressed
+	// after a paste cannot overtake it.
+	clipBusy  bool
+	clipPaste bool // what the running operation is
+	clipID    int
+	held      []tea.Msg
+	clip      string // the last text copied here
+	clipOwn   bool   // the system refused clip, so prefer it while clipSeq is current
+	clipSeq   uint32
+
 	notice   noticeMsg
 	noticeID int
 }
@@ -126,9 +150,13 @@ func New(file *fileio.File) *Model {
 	in.SetVirtualCursor(false)
 	plain := textinput.StyleState{Text: th.Text, Placeholder: th.Muted, Suggestion: th.Muted, Prompt: th.Text}
 	in.SetStyles(textinput.Styles{Focused: plain, Blurred: plain})
-	m := &Model{theme: th, cache: preview.NewCache(), input: in, pendingLine: -1}
+	m := &Model{theme: th, later: later, cache: preview.NewCache(), input: in, pendingLine: -1}
 	m.show(file)
 	return m
+}
+
+func later(d time.Duration, msg tea.Msg) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg { return msg })
 }
 
 func (m *Model) show(file *fileio.File) {
@@ -142,7 +170,9 @@ func (m *Model) show(file *fileio.File) {
 	m.ed = editor.New(file.Text, m.theme)
 	m.file.Text = "" // the editor owns the text now
 	m.pv = preview.New(m.theme)
-	m.rendered, m.rendering = false, false
+	m.rendered, m.rendering, m.failed = false, false, false
+	m.again, m.discard, m.taken, m.loading = false, false, false, false
+	m.then, m.dialog = after{}, dialogNone
 	m.pendingLine, m.previewStart = 0, 0
 	m.stats, m.counted = stats{}, 0
 	m.dragging = false
@@ -174,14 +204,84 @@ func (m *Model) resize() {
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	version, doc := m.ed.Version(), m.doc
-	cmd := m.update(msg)
+	cmd := m.receive(msg)
 	if m.doc == doc && m.ed.Version() != version {
-		v := m.ed.Version()
-		cmd = tea.Batch(cmd, tea.Tick(400*time.Millisecond, func(time.Time) tea.Msg {
-			return countTickMsg{doc, v}
-		}))
+		cmd = tea.Batch(cmd, m.later(400*time.Millisecond, countTickMsg{doc, m.ed.Version()}))
 	}
 	return m, tea.Batch(cmd, m.render())
+}
+
+// receive holds back input while the clipboard is in use.
+func (m *Model) receive(msg tea.Msg) tea.Cmd {
+	if m.quitting {
+		return nil
+	}
+	if m.clipBusy {
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.PasteMsg, tea.MouseMsg:
+			m.held = append(m.held, msg)
+			return nil
+		}
+	}
+	cmd := m.update(msg)
+	for !m.clipBusy && len(m.held) > 0 {
+		next := m.held[0]
+		m.held = m.held[1:]
+		cmd = tea.Batch(cmd, m.update(next))
+		if m.dialog != dialogNone {
+			// These keys were not meant as answers to a dialog nobody has seen.
+			m.held = nil
+		}
+	}
+	return cmd
+}
+
+// useClipboard runs f in the background and holds input until it is done.
+func (m *Model) useClipboard(paste bool, f func() clipMsg) tea.Cmd {
+	m.clipBusy, m.clipPaste = true, paste
+	m.clipID++
+	id := m.clipID
+	return tea.Batch(func() tea.Msg {
+		msg := f()
+		msg.id, msg.paste = id, paste
+		return msg
+	}, m.later(2*time.Second, clipTimeoutMsg(id)))
+}
+
+func (m *Model) clipDone(msg clipMsg) tea.Cmd {
+	if !m.clipBusy || msg.id != m.clipID {
+		return nil
+	}
+	m.clipBusy = false
+	if msg.paste {
+		text := msg.text
+		var cmd tea.Cmd
+		if msg.err != nil || m.clipOwn && msg.seq == m.clipSeq {
+			text = m.clip
+		}
+		if msg.err != nil && !errors.Is(msg.err, platform.ErrUnsupported) {
+			if text == "" {
+				return m.say("Could not read the clipboard: "+msg.err.Error(), true)
+			}
+			cmd = m.say("Could not read the clipboard, so this is the last text copied in rise", true)
+		}
+		if text = term.Clean(text); text == "" {
+			return cmd
+		}
+		if m.dialog == dialogSaveAs {
+			return tea.Batch(cmd, m.pasteName(text))
+		}
+		m.ed.Insert(text)
+		return cmd
+	}
+	m.clipOwn, m.clipSeq = msg.err != nil, msg.seq
+	if errors.Is(msg.err, platform.ErrUnsupported) {
+		return tea.SetClipboard(m.clip)
+	}
+	if msg.err != nil {
+		return m.say("Copied inside rise only: "+msg.err.Error(), true)
+	}
+	return nil
 }
 
 func (m *Model) update(msg tea.Msg) tea.Cmd {
@@ -191,29 +291,15 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.resize()
 
 	case savedMsg:
-		m.saving = false
-		if msg.doc != m.doc {
-			return nil
-		}
-		if msg.err != nil {
-			m.then = after{}
-			if errors.Is(msg.err, fileio.ErrExists) && !m.file.Exists {
-				return m.askName(msg.err.Error())
-			}
-			return m.say("Not saved: "+msg.err.Error(), true)
-		}
-		m.file.Path, m.file.Exists = msg.path, true
-		m.ed.MarkSaved(msg.version)
-		return tea.Batch(m.say("Saved", false), m.proceed())
+		return m.saved(msg)
 
 	case loadedMsg:
-		m.loading = false
+		if msg.id != m.loadID || !m.loading {
+			return nil
+		}
+		m.loading, m.dialog = false, dialogNone
 		if msg.err != nil {
 			return m.say("Not opened: "+msg.err.Error(), true)
-		}
-		// Something may have been typed while the file was loading.
-		if m.ed.Dirty() {
-			return m.say("Not opened: this file has unsaved changes", true)
 		}
 		m.show(msg.file)
 		return m.count()
@@ -224,6 +310,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 		m.rendering = false
 		if msg.err != nil {
+			m.failed = true
 			return m.say("Preview failed: "+msg.err.Error(), true)
 		}
 		m.rendered = true
@@ -243,17 +330,23 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 			m.stats, m.counted = msg.stats, msg.version
 		}
 
-	case pastedMsg:
-		if msg.doc != m.doc || m.mode != modeEdit || m.dialog != dialogNone {
+	case clipMsg:
+		return m.clipDone(msg)
+	case clipTimeoutMsg:
+		if !m.clipBusy || int(msg) != m.clipID {
 			return nil
 		}
-		text := msg.text
-		if msg.err != nil {
-			text = m.clip
+		m.clipBusy = false
+		// Do not wait again for every other clipboard key already pressed.
+		m.held = slices.DeleteFunc(m.held, func(msg tea.Msg) bool {
+			k, ok := msg.(tea.KeyPressMsg)
+			return ok && key.Matches(k, keys.Copy, keys.Cut, keys.Paste)
+		})
+		if m.clipPaste {
+			return m.say("Nothing pasted: the clipboard is not responding", true)
 		}
-		if text != "" {
-			m.ed.Insert(text)
-		}
+		m.clipOwn, m.clipSeq = true, platform.ClipboardSequence()
+		return m.say("Copied inside rise only: the clipboard is not responding", true)
 	case noticeMsg:
 		return m.say(msg.text, msg.bad)
 	case clearNoticeMsg:
@@ -268,24 +361,45 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return m.keyPress(msg)
 	case tea.PasteMsg:
 		if m.dialog == dialogSaveAs {
-			msg.Content = strings.TrimSpace(strings.Trim(strings.TrimSpace(msg.Content), `"`))
-			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(msg)
-			return cmd
+			return m.pasteName(msg.Content)
 		}
 		if m.dialog == dialogNone && m.mode == modeEdit {
+			msg.Content = term.Clean(msg.Content)
 			return m.ed.Update(msg)
 		}
 	case tea.MouseMsg:
 		return m.mouse(msg)
 	default:
 		if m.dialog == dialogSaveAs {
-			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(msg)
-			return cmd
+			return m.updateInput(msg)
 		}
 	}
 	return nil
+}
+
+// updateInput keeps characters that could disguise a name out of the dialog.
+func (m *Model) updateInput(msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	if v := m.input.Value(); visible(v) != v {
+		m.input.SetValue(visible(v))
+	}
+	return cmd
+}
+
+// pasteName accepts a path the way Explorer copies it, in quotes.
+func (m *Model) pasteName(text string) tea.Cmd {
+	text = strings.TrimSpace(strings.Trim(strings.TrimSpace(text), `"`))
+	return m.updateInput(tea.PasteMsg{Content: text})
+}
+
+func visible(s string) string {
+	return strings.Map(func(r rune) rune {
+		if term.SafeRune(r) != r {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
@@ -311,26 +425,41 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 		switch msg.String() {
 		case "s", "S", "enter", "ctrl+s":
 			m.dialog = dialogNone
-			return m.save()
+			cmd := m.save()
+			if m.saving {
+				m.dialog = dialogWait
+			}
+			return cmd
 		case "d", "D":
-			m.dialog = dialogNone
+			m.dialog, m.discard = dialogNone, true
 			return m.finish()
 		case "esc", "c", "C":
 			m.dialog, m.then = dialogNone, after{}
 		}
 		return nil
+	case dialogWait:
+		switch {
+		case msg.String() == "esc":
+			m.dialog, m.then, m.discard = dialogNone, after{}, false
+			m.loading = false
+		case key.Matches(msg, keys.Quit) && m.then.quit:
+			m.quitting = true // the save may never end
+			return tea.Quit
+		}
+		return nil
 	case dialogSaveAs:
 		switch msg.String() {
 		case "esc":
-			m.dialog, m.then = dialogNone, after{}
+			m.dialog, m.then, m.discard = dialogNone, after{}, false
 			return nil
 		case "enter":
 			return m.saveAs(m.input.Value())
 		}
+		if key.Matches(msg, keys.Paste) {
+			return m.paste()
+		}
 		m.inputErr = ""
-		var cmd tea.Cmd
-		m.input, cmd = m.input.Update(msg)
-		return cmd
+		return m.updateInput(msg)
 	}
 
 	switch {
@@ -367,13 +496,17 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return cmd
 	case key.Matches(msg, keys.Paste):
-		doc := m.doc
-		return func() tea.Msg {
-			text, err := platform.ReadClipboard()
-			return pastedMsg{doc, text, err}
-		}
+		return m.paste()
 	}
+	msg.Text = term.Clean(msg.Text)
 	return m.ed.Update(msg)
+}
+
+func (m *Model) paste() tea.Cmd {
+	return m.useClipboard(true, func() clipMsg {
+		text, err := platform.ReadClipboard()
+		return clipMsg{text: text, err: err, seq: platform.ClipboardSequence()}
+	})
 }
 
 func (m *Model) copy() tea.Cmd {
@@ -382,16 +515,10 @@ func (m *Model) copy() tea.Cmd {
 		return nil
 	}
 	m.clip = text
-	return func() tea.Msg {
+	return m.useClipboard(false, func() clipMsg {
 		err := platform.WriteClipboard(text)
-		if errors.Is(err, platform.ErrUnsupported) {
-			return tea.SetClipboard(text)()
-		}
-		if err != nil {
-			return noticeMsg{"Copied inside rise only: " + err.Error(), true}
-		}
-		return nil
-	}
+		return clipMsg{err: err, seq: platform.ClipboardSequence()}
+	})
 }
 
 func (m *Model) mouse(msg tea.MouseMsg) tea.Cmd {
@@ -490,7 +617,7 @@ func (m *Model) render() tea.Cmd {
 		return nil
 	}
 	v, w := m.ed.Version(), m.pv.ContentWidth()
-	if (m.rendered || m.rendering) && m.renderedVer == v && m.renderedW == w {
+	if (m.rendered || m.rendering || m.failed) && m.renderedVer == v && m.renderedW == w {
 		return nil
 	}
 	if m.cancel != nil {
@@ -499,6 +626,7 @@ func (m *Model) render() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	m.renderID++
+	m.failed = false
 	m.rendering, m.renderedVer, m.renderedW = true, v, w
 	id, text, cache, opt := m.renderID, m.ed.Text(), m.cache, preview.Options{Width: w, Theme: m.theme}
 	return func() tea.Msg {
@@ -516,38 +644,81 @@ func (m *Model) count() tea.Cmd {
 func (m *Model) say(text string, bad bool) tea.Cmd {
 	m.notice = noticeMsg{oneLine(text), bad}
 	m.noticeID++
-	id := m.noticeID
 	wait := 3 * time.Second
 	if bad {
 		wait = 10 * time.Second
 	}
-	return tea.Tick(wait, func(time.Time) tea.Msg { return clearNoticeMsg(id) })
+	return m.later(wait, clearNoticeMsg(m.noticeID))
 }
 
 func (m *Model) save() tea.Cmd {
 	if m.saving {
-		return nil // m.then, if set, is carried out when that save ends
+		// Newer edits are saved when this save ends.
+		m.again = m.ed.Version() != m.savingV
+		return nil
 	}
-	if m.file.Path == "" {
+	if m.file.Path == "" || m.taken {
 		return m.askName("")
 	}
 	if m.file.Exists && !m.ed.Dirty() {
-		return tea.Batch(m.say("Nothing to save", false), m.proceed())
+		return m.say("Nothing to save", false)
 	}
 	return m.write(m.file.Path, !m.file.Exists)
 }
 
 func (m *Model) write(path string, create bool) tea.Cmd {
-	m.saving = true
+	m.saving, m.savingV = true, m.ed.Version()
+	if m.then != (after{}) {
+		m.dialog = dialogWait
+	}
 	doc, v, text, format := m.doc, m.ed.Version(), m.ed.Text(), m.file.Format
 	return func() tea.Msg {
 		return savedMsg{doc, path, v, fileio.Save(path, text, format, create)}
 	}
 }
 
+func (m *Model) saved(msg savedMsg) tea.Cmd {
+	m.saving = false
+	if msg.doc != m.doc {
+		return nil
+	}
+	again, waiting := m.again && !m.discard, m.dialog == dialogWait
+	m.again = false
+	if waiting {
+		m.dialog = dialogNone
+	}
+	if msg.err != nil {
+		if m.dialog != dialogUnsaved { // that question still needs its answer
+			m.then, m.discard = after{}, false
+		}
+		if errors.Is(msg.err, fileio.ErrExists) {
+			m.taken = true
+			if waiting {
+				cmd := m.askName(msg.err.Error())
+				m.input.SetValue(visible(msg.path)) // to correct, not retype
+				m.input.CursorEnd()
+				return cmd
+			}
+		}
+		return m.say("Not saved: "+msg.err.Error(), true)
+	}
+	m.file.Path, m.file.Exists, m.taken = msg.path, true, false
+	m.ed.MarkSaved(msg.version)
+	switch {
+	case again && m.ed.Dirty():
+		return m.save()
+	case waiting && m.then != (after{}):
+		return m.finish()
+	case m.dialog == dialogUnsaved && !m.ed.Dirty():
+		m.dialog = dialogNone
+		return m.finish()
+	}
+	return m.say("Saved", false)
+}
+
 func (m *Model) askName(problem string) tea.Cmd {
 	m.dialog, m.inputErr = dialogSaveAs, oneLine(problem)
-	m.input.SetValue(m.file.Path)
+	m.input.SetValue(visible(m.file.Path))
 	m.input.CursorEnd()
 	return m.input.Focus()
 }
@@ -567,49 +738,43 @@ func (m *Model) saveAs(name string) tea.Cmd {
 		return nil
 	}
 	m.dialog = dialogNone
-	m.file.Path, m.file.Exists = "", false
-	return m.write(path, true)
+	cmd := m.write(path, true)
+	m.dialog = dialogWait // the name may be taken, and then the question returns
+	return cmd
 }
 
-// leave carries out a, asking first if that would lose changes.
+// leave carries out a, asking first if that would lose changes. Once it is
+// decided, a dialog blocks editing until a is done, so nothing typed in the
+// meantime can be lost.
 func (m *Model) leave(a after) tea.Cmd {
-	m.then = a
-	if m.ed.Dirty() {
-		m.dialog = dialogUnsaved
-		return nil
-	}
-	if m.saving {
-		return nil
-	}
-	return m.finish()
-}
-
-// proceed continues with m.then after a save, unless there are newer edits.
-func (m *Model) proceed() tea.Cmd {
-	if m.then == (after{}) {
-		return nil
-	}
-	if m.ed.Dirty() {
+	m.then, m.discard = a, false
+	if m.ed.Dirty() && !(m.saving && m.ed.Version() == m.savingV) {
 		m.dialog = dialogUnsaved
 		return nil
 	}
 	return m.finish()
 }
 
+// finish carries out m.then. Quitting would cut a running save short, so it
+// waits for that first.
 func (m *Model) finish() tea.Cmd {
+	if m.saving {
+		m.dialog = dialogWait
+		return nil
+	}
 	a := m.then
-	m.then = after{}
+	m.then, m.discard = after{}, false
 	switch {
 	case a.quit:
+		m.quitting = true
 		return tea.Quit
 	case a.open != "":
-		m.loading = true
-		if m.ed.Dirty() { // the user chose to discard
-			m.show(&fileio.File{})
-		}
+		m.loading, m.dialog = true, dialogWait
+		m.loadID++
+		id := m.loadID
 		return func() tea.Msg {
 			f, err := fileio.Load(a.open)
-			return loadedMsg{f, err}
+			return loadedMsg{f, err, id}
 		}
 	}
 	return nil

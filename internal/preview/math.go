@@ -29,6 +29,9 @@ type atom struct {
 	// a/b or √x. wrapped is the form to use otherwise.
 	wrapped string
 	after   bool // only a following neighbor matters (√x)
+	// group is set when a script on s would seem to belong to only its last
+	// part, as in {2^3}^2 or {ab}^2.
+	group bool
 }
 
 const maxMathDepth = 20
@@ -97,7 +100,10 @@ func (p *mathParser) scripts(base *atom) bool {
 	}
 	if base.wrapped != "" {
 		base.s, base.wrapped = "("+base.s+")", ""
+	} else if base.group {
+		base.s = "(" + base.s + ")"
 	}
+	base.group = true // for a script outside the braces around this one
 	var up, down bool
 	for {
 		p.skipSpace()
@@ -175,7 +181,7 @@ func (p *mathParser) atom(isArg bool) (atom, bool) {
 				in[i].s, in[i].wrapped = in[i].wrapped, ""
 			}
 		}
-		return atom{s: strings.TrimSpace(joinAtoms(in))}, true
+		return atom{s: strings.TrimSpace(joinAtoms(in)), group: len(in) > 1}, true
 	case c >= '0' && c <= '9':
 		start := p.pos
 		p.pos++

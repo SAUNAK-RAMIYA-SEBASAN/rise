@@ -57,6 +57,7 @@ type run struct {
 	link     int32
 	line     int32
 	brk      bool // a hard line break; text is empty
+	wide     bool // clusters were dropped to save memory; make them again
 }
 
 func plainASCII(s string) bool {
@@ -99,7 +100,7 @@ type piece struct{ run, start, end, w int }
 type wrapper struct {
 	runs  []run
 	width int
-	tick  func()
+	r     *layout
 
 	all    []span // spans of every row, sliced up at the end
 	ends   []int  // end of each row in all
@@ -114,9 +115,10 @@ type wrapper struct {
 }
 
 // wrapRuns breaks runs into rows of at most width cells, at spaces and beside
-// wide characters. A character wider than the row still gets a row.
-func wrapRuns(runs []run, width int, tick func()) []row {
-	w := &wrapper{runs: runs, width: max(width, 1), tick: tick}
+// wide characters. A character wider than the row still gets a row. It returns
+// what fits in the output budget.
+func (r *layout) wrapRuns(runs []run, width int) []row {
+	w := &wrapper{runs: runs, width: max(width, 1), r: r}
 	w.last.run = -1
 	for i := range runs {
 		w.add(i)
@@ -143,7 +145,12 @@ func (w *wrapper) add(i int) {
 		w.newRow()
 		return
 	}
-	if r.clusters == nil {
+	clusters := r.clusters
+	if r.wide {
+		clusters = term.Clusters(r.text, 0)
+		w.r.passing(clusterCost * len(r.text))
+	}
+	if clusters == nil {
 		for p := 0; p < len(r.text); {
 			if r.text[p] == ' ' {
 				w.space(i, p)
@@ -168,7 +175,7 @@ func (w *wrapper) add(i int) {
 		}
 		cur.w = 0
 	}
-	for _, c := range r.clusters {
+	for _, c := range clusters {
 		switch {
 		case c.Text == " ":
 			push()
@@ -205,7 +212,11 @@ func (w *wrapper) flush() {
 	if len(w.word) == 0 {
 		return
 	}
-	w.tick()
+	w.r.tick()
+	if w.r.spent() {
+		w.word, w.wordW = w.word[:0], 0
+		return
+	}
 	if w.col > 0 && w.col+w.pend.w+w.wordW > w.width {
 		w.newRow()
 	}
@@ -226,8 +237,8 @@ func (w *wrapper) flush() {
 
 func (w *wrapper) split(p piece) {
 	r := &w.runs[p.run]
-	if r.clusters == nil {
-		for p.start < p.end {
+	if r.clusters == nil && !r.wide {
+		for p.start < p.end && !w.r.spent() {
 			if w.col >= w.width {
 				w.newRow()
 			}
@@ -238,6 +249,9 @@ func (w *wrapper) split(p piece) {
 		return
 	}
 	for _, c := range term.Clusters(r.text[p.start:p.end], 0) {
+		if w.r.spent() {
+			return
+		}
 		if w.col > 0 && w.col+c.Width > w.width {
 			w.newRow()
 		}
@@ -259,32 +273,38 @@ func (w *wrapper) put(p piece) {
 		return
 	}
 	w.last = p
+	w.r.charge(spanCost)
 	w.all = append(w.all, span{r.text[p.start:p.end], int32(p.w), r.link, r.sty})
 }
 
 func (w *wrapper) newRow() {
-	w.tick()
+	w.r.tick()
+	w.r.chargeRow()
 	w.rows = append(w.rows, row{w: int32(w.col), line: w.line})
 	w.ends = append(w.ends, len(w.all))
 	w.col, w.inited, w.last.run, w.pend.w = 0, false, -1, 0
 }
 
 // hardWrap cuts one raw source line, such as a line of code, into rows
-// without changing its spaces. Tabs are expanded. It returns at least one row.
-func hardWrap(raw string, width int, sty style, line int32, tick func()) []row {
+// without changing its spaces. Tabs are expanded. It returns at least one row,
+// and then what fits in the output budget.
+func (r *layout) hardWrap(raw string, width int, sty style, line int32) []row {
 	width = max(width, 1)
 	s, clusters := safeText(raw)
+	r.charge(len(s))
 	var rows []row
 	emit := func(a, b, w int) {
-		tick()
-		r := row{line: line, w: int32(w)}
+		r.tick()
+		r.chargeRow()
+		o := row{line: line, w: int32(w)}
 		if b > a {
-			r.spans = []span{{text: s[a:b], w: int32(w), sty: sty}}
+			r.charge(spanCost)
+			o.spans = []span{{text: s[a:b], w: int32(w), sty: sty}}
 		}
-		rows = append(rows, r)
+		rows = append(rows, o)
 	}
 	if clusters == nil {
-		for a := 0; a < len(s) || a == 0; a += width {
+		for a := 0; a == 0 || a < len(s) && !r.spent(); a += width {
 			b := min(a+width, len(s))
 			emit(a, b, b-a)
 		}
@@ -292,6 +312,9 @@ func hardWrap(raw string, width int, sty style, line int32, tick func()) []row {
 	}
 	start, w := 0, 0
 	for _, c := range clusters {
+		if len(rows) > 0 && r.spent() {
+			return rows
+		}
 		// Only a tab gives a cluster of several plain cells; let it split.
 		if w > 0 && w+c.Width > width {
 			emit(start, c.Start, w)
@@ -318,6 +341,12 @@ func prefix(rows []row, first, rest []span) []row {
 	}
 	fw, rw := width(first), width(rest)
 	for i := range rows {
+		if i > 0 && len(rest) == 1 && isBlank(rest[0]) && len(rows[i].spans) > 0 && isBlank(rows[i].spans[0]) {
+			// One indent for all levels, instead of a copy of the row for each.
+			rows[i].spans[0] = spaces(int(rw + rows[i].spans[0].w))
+			rows[i].w += rw
+			continue
+		}
 		p, w := rest, rw
 		if i == 0 {
 			p, w = first, fw
@@ -334,4 +363,16 @@ func plainSpan(s string, sty style) span {
 	return span{text: s, w: int32(len([]rune(s))), sty: sty}
 }
 
-func spaces(n int) span { return span{text: strings.Repeat(" ", max(n, 0)), w: int32(max(n, 0))} }
+var blanks = strings.Repeat(" ", 1024)
+
+func isBlank(s span) bool {
+	return s.sty == 0 && s.link == 0 && len(s.text) <= len(blanks) && s.text == blanks[:len(s.text)]
+}
+
+func spaces(n int) span {
+	n = max(n, 0)
+	if n <= len(blanks) {
+		return span{text: blanks[:n], w: int32(n)}
+	}
+	return span{text: strings.Repeat(" ", n), w: int32(n)}
+}

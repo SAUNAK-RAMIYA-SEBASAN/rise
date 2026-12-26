@@ -1,6 +1,7 @@
 package editor
 
 import (
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -10,6 +11,9 @@ import (
 
 // maxLayouts bounds the wrap cache. It only has to cover a few screens.
 const maxLayouts = 1024
+
+// tabLookBack is the most bytes the tab key measures.
+const tabLookBack = 16 << 10
 
 // place is a screen row: a line, and one of the rows it wraps into.
 type place struct{ line, row int }
@@ -204,7 +208,13 @@ const (
 
 func classOf(s string) class {
 	r, _ := utf8.DecodeRuneInString(s)
+	return classOfRune(r)
+}
+
+func classOfRune(r rune) class {
 	switch {
+	case r >= 'a' && r <= 'z':
+		return classWord
 	case unicode.IsSpace(r):
 		return classSpace
 	case r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r):
@@ -213,38 +223,70 @@ func classOf(s string) class {
 	return classOther
 }
 
-// scan calls f for each cluster from off to the end of its line, or back to
-// the start of it, until f returns false. It returns where it stopped.
-func (m *model) scan(off int, forward bool, f func(class) bool) int {
+// clusterAt returns the bounds of the cluster of a line that holds off. The
+// row it looked at stays in *cs and *pos for the next call.
+func (m *model) clusterAt(line, off int, cs *[]term.Cluster, pos *int) (lo, hi int) {
+	if n := len(*cs); n == 0 || off < *pos || off >= *pos+(*cs)[n-1].End {
+		*cs, *pos = m.clusters(place{line, m.layout(line).rowOf(off - m.buf.lineStart(line))})
+	}
+	i := sort.Search(len(*cs), func(i int) bool { return *pos+(*cs)[i].End > off })
+	return *pos + (*cs)[i].Start, *pos + (*cs)[i].End
+}
+
+// skip moves from off, forward or back, over all clusters of class run in the
+// line. The class of a cluster is that of its first rune, so clusters matter
+// only where a rune of another class turns up. Building them for every row
+// would be slow in a very long word, such as an embedded image.
+func (m *model) skip(off int, forward bool, run class) int {
 	line := m.buf.lineOf(off)
 	start, end := m.buf.lineBounds(line)
-	l := m.layout(line)
-	step, at := 1, off
-	if !forward {
-		step, at = -1, off-1
-	}
-	if at < start || at >= end {
-		return off
-	}
-	for r := l.rowOf(at - start); r >= 0 && r < len(l.rows); r += step {
-		cs, pos := m.clusters(place{line, r})
-		if len(cs) == 0 {
-			break
+	var cs []term.Cluster // the last row looked at, and where it starts
+	var pos int
+	size := 256
+	for forward && off < end || !forward && off > start {
+		lo, hi := off, min(off+size, end)
+		if !forward {
+			lo, hi = max(off-size, start), off
 		}
-		text := m.buf.slice(pos, pos+cs[len(cs)-1].End)
-		for i := range cs {
-			c := cs[i]
-			if !forward {
-				c = cs[len(cs)-1-i]
+		size = min(2*size, 1<<16)
+		text := m.buf.slice(lo, hi)
+		for {
+			// A rune cut by the edge of text is read again with the next piece.
+			var r rune
+			var n int
+			at := off
+			if forward {
+				if off == hi || hi-off < utf8.UTFMax && hi < end {
+					break
+				}
+				r, n = utf8.DecodeRuneInString(text[off-lo:])
+			} else {
+				if off == lo || off-lo < utf8.UTFMax && lo > start {
+					break
+				}
+				r, n = utf8.DecodeLastRuneInString(text[:off-lo])
+				at -= n
 			}
-			if forward && pos+c.Start < off || !forward && pos+c.End > off {
+			if classOfRune(r) == run {
+				if off += n; !forward {
+					off = at
+				}
 				continue
 			}
-			if !f(classOf(text[c.Start:c.End])) {
-				return off
+			cLo, cHi := m.clusterAt(line, at, &cs, &pos)
+			same := cLo != at && classOf(m.buf.slice(cLo, cHi)) == run
+			switch {
+			case forward && !same:
+				return cLo
+			case forward:
+				off = cHi
+			case !same:
+				return cHi
+			default:
+				off = cLo
 			}
-			if off = pos + c.End; !forward {
-				off = pos + c.Start
+			if off < lo || off > hi {
+				break
 			}
 		}
 	}
@@ -255,29 +297,19 @@ func (m *model) nextWord(off int) int {
 	if _, end := m.buf.lineBounds(m.buf.lineOf(off)); off >= end {
 		return m.next(off)
 	}
-	run := class(-1)
-	return m.scan(off, true, func(c class) bool {
-		if run == -1 {
-			run = c
-		}
-		if c != run && run != classSpace {
-			run = classSpace
-		}
-		return c == run
-	})
+	run := classOf(m.buf.slice(off, m.next(off)))
+	return m.skip(m.skip(off, true, run), true, classSpace)
 }
 
 func (m *model) prevWord(off int) int {
-	if off == m.buf.lineStart(m.buf.lineOf(off)) {
+	start := m.buf.lineStart(m.buf.lineOf(off))
+	if off == start {
 		return m.prev(off)
 	}
-	run := classSpace
-	return m.scan(off, false, func(c class) bool {
-		if run == classSpace {
-			run = c
-		}
-		return c == run
-	})
+	if off = m.skip(off, false, classSpace); off == start {
+		return off
+	}
+	return m.skip(off, false, classOf(m.buf.slice(m.prev(off), off)))
 }
 
 // wordAt returns the run of similar characters around the cluster at off.
@@ -290,8 +322,7 @@ func (m *model) wordAt(off int) (lo, hi int) {
 		off = m.prev(off)
 	}
 	run := classOf(m.buf.slice(off, m.next(off)))
-	same := func(c class) bool { return c == run }
-	return m.scan(off, false, same), m.scan(off, true, same)
+	return m.skip(off, false, run), m.skip(off, true, run)
 }
 
 // Caret
@@ -490,10 +521,14 @@ func (m *model) remove(to int, kind editKind) {
 
 // tab inserts spaces up to the next tab stop, counted from the start of the
 // line and not of the wrapped row, so the result does not depend on the width.
+// Past tabLookBack bytes they are counted from the last multiple of it, because
+// measuring all of a very long line would be slow.
 func (m *model) tab() {
 	lo, _ := m.sel.bounds()
+	start := m.buf.lineStart(m.buf.lineOf(lo))
+	start += (lo - start) / tabLookBack * tabLookBack
 	col := 0
-	for _, c := range term.Clusters(m.buf.slice(m.buf.lineStart(m.buf.lineOf(lo)), lo), 0) {
+	for _, c := range term.Clusters(m.buf.slice(start, lo), 0) {
 		col += c.Width
 	}
 	m.insert(strings.Repeat(" ", term.TabStop-col%term.TabStop), editOther)

@@ -40,9 +40,9 @@ func checkBuffer(t *testing.T, b *buffer, want string, near int) {
 
 func TestBufferMatchesPlainString(t *testing.T) {
 	t.Parallel()
-	rng := rand.New(rand.NewSource(1))
 	pieces := []string{"a", "\n", "\r\n", "\r", "héllo", "世界", strings.Repeat("long text\r\n", 900), ""}
-	for range 30 {
+	round := func(t *testing.T, seed int64) {
+		rng := rand.New(rand.NewSource(seed))
 		want := strings.Repeat("some line\nother\r\n", rng.Intn(700))
 		b := newBuffer(want)
 		checkBuffer(t, b, want, 0)
@@ -58,6 +58,12 @@ func TestBufferMatchesPlainString(t *testing.T) {
 			checkBuffer(t, b, want, strings.Count(want[:off], "\n"))
 		}
 		checkBuffer(t, b, want, -1)
+	}
+	for seed := range int64(30) {
+		t.Run("", func(t *testing.T) {
+			t.Parallel()
+			round(t, seed)
+		})
 	}
 }
 

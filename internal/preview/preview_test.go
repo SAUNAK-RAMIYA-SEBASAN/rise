@@ -2,6 +2,7 @@ package preview
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -311,7 +312,7 @@ func TestSnapshots(t *testing.T) {
 	src := "# Title\n\nSome text that wraps on a narrow screen, with a [link](http://x.y).\n\n- [x] done\n- [ ] open"
 	for width, want := range map[int]string{
 		40: " Title\n ═════\n\n Some text that wraps on a narrow\n screen, with a link (http://x.y).\n\n [x] done\n [ ] open",
-		80: " Title\n ═════\n\n Some text that wraps on a narrow screen, with a link (http://x.y).\n\n [x] done\n [ ] open",
+		80: " Title\n ═════\n\n Some text that wraps on a narrow screen, with a link (http://x.y).\n\n [x] done\n [ ] open\n", // 7 rows in a view of 8
 	} {
 		p := newView(t, src, width, 8)
 		var got []string
@@ -332,11 +333,28 @@ func sample(size int) string {
 	return strings.Repeat(part, size/len(part)+1)[:size]
 }
 
+// The sample repeats one text, so with a cache nearly every block is a hit.
+// Without one, every block is laid out, as when a real file is first opened.
 func BenchmarkRender25MB(b *testing.B) {
 	src := sample(25 << 20)
-	b.ReportAllocs()
-	for b.Loop() {
-		mustRender(b, src, 80, NewCache())
+	for _, cached := range []bool{false, true} {
+		b.Run(fmt.Sprintf("cached=%v", cached), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				var c *Cache
+				if cached {
+					c = NewCache()
+				}
+				d := mustRender(b, src, 80, c)
+				b.StopTimer()
+				var m runtime.MemStats
+				runtime.GC()
+				runtime.ReadMemStats(&m)
+				b.ReportMetric(float64(m.HeapAlloc)/(1<<20), "MB-kept")
+				runtime.KeepAlive(d)
+				b.StartTimer()
+			}
+		})
 	}
 }
 

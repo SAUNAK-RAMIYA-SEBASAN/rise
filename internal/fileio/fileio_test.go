@@ -153,3 +153,15 @@ func TestSaveThroughSymlink(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestSaveRefusesWhatLoadWould(t *testing.T) {
+	p := write(t, []byte("old"))
+	for _, bad := range []string{"a\x00b", "a\xed\xa0\xbd"} {
+		if err := Save(p, bad, Format{}, false); err == nil {
+			t.Errorf("saved %q", bad)
+		}
+	}
+	if got, _ := os.ReadFile(p); string(got) != "old" {
+		t.Fatalf("got %q", got)
+	}
+}

@@ -39,3 +39,6 @@ func ReadClipboard() (string, error) { return "", ErrUnsupported }
 
 // WriteClipboard is not available here; the app asks the terminal instead.
 func WriteClipboard(string) error { return ErrUnsupported }
+
+// ClipboardSequence is always 0 here.
+func ClipboardSequence() uint32 { return 0 }

@@ -101,6 +101,11 @@ func TestPlain(t *testing.T) {
 			lines("[1] [2]", "", "────────────────────", "", "[1] B", "", "[2] A")},
 		{"footnote that refers to itself", "a[^x]\n\n[^x]: see [^x]", 40,
 			lines("a[1]", "", "────────────────────", "", "[1] see [1]")},
+		{"footnote defined twice", "a[^x]\n\n[^x]: One\n\n[^x]: Two", 40,
+			lines("a[1]", "", "────────────────────", "", "[1] One")},
+		{"footnote after an exclamation mark", "a![^x] ![^y] !\n\n[^x]: Note", 40,
+			lines("a![1] ![^y] !", "", "────────────────────", "", "[1] Note")},
+		{"broken footnote links", "[^x [^] [^ ![ [^x\\] [^x\n]\n\n[^x]: Note", 40, "[^x [^] [^ ![ [^x] [^x ]"},
 		{"frontmatter", "---\ntitle: x\n---\n# H", 40, lines("---", "title: x", "---", "", "H", "═")},
 		{"frontmatter crlf", "---\r\na: 1\r\n---\r\nb", 40, lines("---", "a: 1", "---", "", "b")},
 		{"unclosed frontmatter", "---\ntitle: x\n", 10, lines("──────────", "", "title: x")},
@@ -141,7 +146,8 @@ func TestLinks(t *testing.T) {
 		{"empty target", "[a]()", "a ()", ""},
 		{"escaped target", `[a](b\_c&amp;d)`, "a (b_c&d)", "b_c&d"},
 		{"control in target", "[a](<x\x1b]0;t\x07y>)", "a (x␛]0;t␇y)", "x\x1b]0;t\x07y"},
-		{"escape by entity", "[a&#27;[31m](x&#x202e;y)", "a␛[31m (x\ufffdy)", "x\u202ey"},
+		{"escape by entity", `[a&#27;\[31m](x&#x202e;y)`, "a␛[31m (x\ufffdy)", "x\u202ey"},
+		{"inner bracket is the link", "[a&#27;[31m](x&#x202e;y)", "[a␛31m (x\ufffdy)", "x\u202ey"},
 		{"image in link", "[![i](p.png)](/x)", "[image: i] (p.png) (/x)", "/x"},
 	}
 	for _, tt := range tests {
@@ -162,6 +168,47 @@ func TestLinks(t *testing.T) {
 				t.Errorf("links = %+v, want %q", d.blocks[0].links, tt.url)
 			}
 		})
+	}
+}
+
+// TestManyReferences has more definitions in one paragraph than are parsed at
+// a time. Titles fall on both sides of each cut.
+func TestManyReferences(t *testing.T) {
+	for _, tt := range []struct{ name, def string }{
+		{"one line", "[r%d]: /%d\n"},
+		{"title below", "[r%d]: /%d\n  'title'\n"},
+		{"three lines", "[r%d]:\n/%d\n'title'\n"},
+		{"long title", "[r%d]: /%d 'a\nb\nc\nd\ne\nf'\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const n = 3 * maxRefLines
+			var src strings.Builder
+			for i := range n {
+				fmt.Fprintf(&src, tt.def, i, i)
+			}
+			src.WriteString("tail [r0]\n\n")
+			for i := range n {
+				fmt.Fprintf(&src, "[r%d]\n\n", i)
+			}
+			d := mustRender(t, src.String(), 80, nil)
+			if len(d.blocks) != n+1 {
+				t.Fatalf("%d blocks, want %d", len(d.blocks), n+1)
+			}
+			check(t, d.blocks[0].rows[0].text(), "tail r0 (/0)")
+			if want := strings.Count(tt.def, "\n") * n; d.blocks[0].line != want {
+				t.Errorf("text after the definitions is at line %d, want %d", d.blocks[0].line, want)
+			}
+			for i := range n {
+				check(t, d.blocks[i+1].rows[0].text(), fmt.Sprintf("r%d (/%d)", i, i))
+			}
+		})
+	}
+	// Without definitions, or after the last one, nothing is lost.
+	text := strings.Repeat("[x] y\n", 3*maxRefLines)
+	for _, src := range []string{text, "[a]: b\n" + text} {
+		if got := strings.Count(Plain(src, 80), "[x] y"); got != 3*maxRefLines {
+			t.Errorf("%d lines of text left, want %d", got, 3*maxRefLines)
+		}
 	}
 }
 
@@ -226,7 +273,7 @@ func TestTables(t *testing.T) {
 	src = "| Name | Text |\n|---|---|\n| a | one two three four five |"
 	check(t, Plain(src, 18), lines(
 		"Name │ Text",
-		"─────┼───────────",
+		"─────┼────────────", // 18 cells
 		"a    │ one two",
 		"     │ three four",
 		"     │ five"))
@@ -354,6 +401,8 @@ func TestCancel(t *testing.T) {
 		t.Errorf("got %v, %v", d, err)
 	}
 	for name, src := range map[string]string{
+		"open links":    strings.Repeat("[a](b", 1000000),
+		"definitions":   strings.Repeat("[a]: b\n", 400000),
 		"many blocks":   strings.Repeat("some *text* here\n\n", 400000),
 		"one paragraph": strings.Repeat("some *text* here ", 400000),
 	} {
@@ -374,6 +423,7 @@ func TestCancel(t *testing.T) {
 }
 
 func TestDeepNesting(t *testing.T) {
+	t.Parallel()
 	list := ""
 	for i := range 100 {
 		list += strings.Repeat("  ", i) + "- x\n"
@@ -399,6 +449,12 @@ func TestDeepNesting(t *testing.T) {
 			if width == 40 && name != "footnotes" {
 				b := d.blocks[0]
 				last := b.rows[len(b.rows)-1].text()
+				if strings.HasPrefix(name, "many") {
+					// Markers past the nesting limit are text in front of the
+					// words, which moves the point where they wrap.
+					before := b.rows[len(b.rows)-2].text()
+					last = strings.TrimRight(before, " ") + " " + strings.TrimLeft(last, "▌ ")
+				}
 				if !strings.Contains(last, "words here") {
 					t.Errorf("%s: no room left for text: %q", name, last)
 				}
@@ -410,9 +466,19 @@ func TestDeepNesting(t *testing.T) {
 // TestHostileSpeed runs input made to be slow. The limit is generous; without
 // the guards in parse.go these take minutes or run out of memory.
 func TestHostileSpeed(t *testing.T) {
+	t.Parallel()
+	running := make(chan bool, 3) // a few at a time, so the times still mean something
 	const size = 1 << 20
 	fill := func(s string) string { return strings.Repeat(s, size/len(s)) }
 	wide := strings.Repeat("|a", 2000)
+	notes := ""
+	for i := range maxFootnotes {
+		notes += fmt.Sprintf("[^%d]: b\n\n", i)
+	}
+	deep := ""
+	for i := range 100 {
+		deep += strings.Repeat("  ", i) + "- x\n"
+	}
 	for name, src := range map[string]string{
 		"openers and closers": fill("_a ") + fill("b* "),
 		"brackets":            fill("["),
@@ -429,11 +495,18 @@ func TestHostileSpeed(t *testing.T) {
 		"quotes":              fill("\"'"),
 		"table padding":       wide + "\n" + strings.Repeat("|-", 2000) + "\n" + fill("a\n"),
 		"footnotes":           fill("[^a]: b\n"),
+		"footnote links":      notes + fill("[^4999]\n"),
+		"unknown footnotes":   notes + fill("[^x]\n"),
+		"link lines":          fill("[a](b)\n"),
 		"definitions":         fill("a\n: b\n"),
 		"references":          fill("[a]: b\n"),
 		"urls":                fill("http://a.b/( "),
 		"mail":                fill("a@"),
 		"one word":            fill("x"),
+		"deep blank lines":    deep + fill("\n"),
+		"deep code":           strings.Repeat("- ", 60) + "```\n" + fill("\n"),
+		"deep lazy lines":     strings.Repeat("> ", 200) + "a\n" + fill("b\n"),
+		"deep list, text":     deep + fill("b\n"),
 		"spaces":              fill(" ") + "x",
 		"tabs in code":        "```\n" + fill("\t") + "\n```",
 		"combining accents":   "a" + fill("\u0301"),
@@ -441,6 +514,9 @@ func TestHostileSpeed(t *testing.T) {
 		"invalid":             fill("\xff\xc3 "),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			running <- true
+			defer func() { <-running }()
 			start := time.Now()
 			mustRender(t, src, 80, nil)
 			took := time.Since(start)
