@@ -84,7 +84,9 @@ func TestStuckSaveCanBeAbandoned(t *testing.T) {
 	m, _ := open(t, "a")
 	press(t, m, "1")
 	m.save()
-	if !press(t, m, "ctrl+q", "ctrl+q") {
+	press(t, m, "ctrl+q")
+	run(t, m, slowMsg(m.waitID))
+	if !press(t, m, "ctrl+q") {
 		t.Fatal("no way out of a save that never ends")
 	}
 }
@@ -93,7 +95,7 @@ func TestLoadingBlocksEditing(t *testing.T) {
 	m, p := open(t, "a")
 	other := filepath.Join(filepath.Dir(p), "b.md")
 	os.WriteFile(other, []byte("B"), 0o644)
-	load := m.leave(after{open: other})
+	load := m.load(other, true)
 	press(t, m, "Z", "ctrl+s")
 	if m.ed.Text() != "a" || m.dialog != dialogWait {
 		t.Fatal("editable while another file is opening")
@@ -188,7 +190,6 @@ func TestDiscardKeepsTextIfLinkCannotOpen(t *testing.T) {
 	os.WriteFile(bad, []byte{'a', 0xff}, 0o644)
 	press(t, m, "1")
 	run(t, m, m.openLink("bad.md"))
-	press(t, m, "d")
 	if m.ed.Text() != "1a" || m.file.Path != p || !strings.Contains(screen(m), "Not opened") {
 		t.Fatalf("left with %q in %q", m.ed.Text(), m.file.Path)
 	}
@@ -269,7 +270,7 @@ func TestFailedRenderIsNotRepeated(t *testing.T) {
 	m.mode = modePreview
 	m.render()
 	id := m.renderID
-	run(t, m, renderedMsg{id: id, err: errors.New("bug")})
+	run(t, m, renderedMsg{tab: m.doc, id: id, err: errors.New("bug")})
 	if m.renderID != id {
 		t.Fatal("the same render started again")
 	}

@@ -1,0 +1,437 @@
+package app
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"rise/internal/config"
+	"rise/internal/editor"
+	"rise/internal/fileio"
+	"rise/internal/platform"
+	"rise/internal/preview"
+)
+
+// add opens file in a new tab at the end, without showing it.
+func (m *Model) add(file *fileio.File) *tab {
+	m.lastDoc++
+	t := &tab{file: file, doc: m.lastDoc, ed: editor.New(file.Text, m.theme), pv: preview.New(m.theme)}
+	file.Text = "" // the editor owns the text now
+	m.tabs = append(m.tabs, t)
+	t.apply(m)
+	return t
+}
+
+// apply passes the settings on to the views.
+func (t *tab) apply(m *Model) {
+	t.ed.SetLineNumbers(m.config.LineNumbers)
+	t.ed.SetHighlight(m.config.Colors)
+	t.pv.SetLineNumbers(m.config.LineNumbers)
+}
+
+// dropPreview frees the rendered document of a tab that is not visible.
+func (t *tab) dropPreview(m *Model) {
+	if t.cancel != nil {
+		t.cancel()
+		t.cancel = nil
+	}
+	t.renderID++
+	if t.rendered && t.pendingLine < 0 {
+		t.pendingLine = t.pv.TopLine()
+		if t.mode == modePreview && t.pendingLine != t.previewStart {
+			// Edit follows the scrolling, as it would on a toggle.
+			t.ed.ScrollToLine(t.pendingLine)
+		}
+	}
+	t.rendered, t.rendering, t.failed = false, false, false
+	t.pv = preview.New(m.theme)
+	t.apply(m)
+}
+
+// choose shows t.
+func (m *Model) choose(t *tab) {
+	if m.tab == t {
+		return
+	}
+	if m.tab != nil {
+		m.ed.SetQuery(editor.Query{})
+		m.dropPreview(m)
+	}
+	m.tab = t
+	m.dragging = false
+	m.find.from = t.ed.Position()
+	if m.mode == modePreview {
+		m.closeFind()
+	} else if m.find.open {
+		m.ed.SetQuery(m.find.current())
+	}
+	m.resize()
+}
+
+func (m *Model) byDoc(doc int) *tab {
+	for _, t := range m.tabs {
+		if t.doc == doc {
+			return t
+		}
+	}
+	return nil
+}
+
+func (m *Model) step(by int) tea.Cmd {
+	i := slices.Index(m.tabs, m.tab)
+	m.choose(m.tabs[(i+by+len(m.tabs))%len(m.tabs)])
+	return nil
+}
+
+func (m *Model) newTab() tea.Cmd {
+	m.choose(m.add(&fileio.File{}))
+	return m.count()
+}
+
+// remove takes t away. There is always one tab left.
+func (m *Model) remove(t *tab) tea.Cmd {
+	i := slices.Index(m.tabs, t)
+	if i < 0 {
+		return nil
+	}
+	if t.cancel != nil {
+		t.cancel()
+	}
+	if len(m.tabs) == 1 {
+		m.add(&fileio.File{})
+	}
+	next := i + 1
+	if next == len(m.tabs) {
+		next = i - 1
+	}
+	if m.tab == t {
+		m.choose(m.tabs[next])
+	}
+	m.tabs = slices.Delete(m.tabs, i, i+1)
+	return nil
+}
+
+func (m *Model) remember(f *fileio.File, keep bool) tea.Cmd {
+	if f.Path == "" || !f.Exists && keep {
+		return nil
+	}
+	store, path := m.store, f.Path
+	return func() tea.Msg {
+		store.Touch(path, keep) // losing this list is not worth a message
+		return nil
+	}
+}
+
+func (m *Model) save() tea.Cmd {
+	if m.isSettings(m.tab) && len(m.changes) > 0 {
+		return m.say("Settings are being written; save again in a moment", true)
+	}
+	if m.saving {
+		// Newer edits are saved when this save ends.
+		m.again = m.ed.Version() != m.savingV
+		return nil
+	}
+	if m.file.Path == "" || m.taken {
+		return m.askName("")
+	}
+	if m.file.Exists && !m.ed.Dirty() {
+		return m.say("Nothing to save", false)
+	}
+	return m.write(m.file.Path, !m.file.Exists)
+}
+
+func (m *Model) write(path string, create bool) tea.Cmd {
+	m.saving, m.savingV, m.given = true, m.ed.Version(), false
+	doc, v, text, format := m.doc, m.ed.Version(), m.ed.Text(), m.file.Format
+	return func() tea.Msg {
+		return savedMsg{doc, path, v, fileio.Save(path, text, format, create)}
+	}
+}
+
+func (m *Model) saved(msg savedMsg) tea.Cmd {
+	t := m.byDoc(msg.doc)
+	if t == nil {
+		return nil
+	}
+	t.saving = false
+	again := t.again && !t.dropped
+	t.again = false
+	// A wait is over only if this was the save it was for.
+	waiting := m.dialog == dialogWait && !m.loading && (m.then != (after{}) || t == m.tab)
+	if waiting {
+		m.dialog = dialogNone
+	}
+	if msg.err != nil {
+		if waiting {
+			m.giveUp()
+		}
+		if errors.Is(msg.err, fileio.ErrExists) {
+			t.taken = !t.file.Exists && platform.SamePath(msg.path, t.file.Path)
+			if waiting {
+				m.choose(t)
+				cmd := m.askName(msg.err.Error())
+				m.input.SetValue(visible(msg.path)) // to correct, not retype
+				m.input.CursorEnd()
+				return cmd
+			}
+		}
+		return m.say("Not saved: "+msg.err.Error(), true)
+	}
+	t.file.Path, t.file.Exists, t.taken = msg.path, true, false
+	t.ed.MarkSaved(msg.version)
+	cmd := m.remember(t.file, true)
+	if platform.SamePath(msg.path, m.store.Path()) {
+		cmd = tea.Batch(cmd, m.reload())
+	}
+	switch {
+	case again && t.ed.Dirty():
+		current := m.tab
+		m.tab = t // only write needs it, so the view stays where it is
+		cmd = tea.Batch(cmd, m.write(t.file.Path, false))
+		m.tab = current
+		if waiting {
+			cmd = tea.Batch(cmd, m.wait())
+		}
+		return cmd
+	case waiting:
+		if m.then != (after{}) {
+			return tea.Batch(cmd, m.advance())
+		}
+	case m.dialog == dialogUnsaved && t == m.tab && !t.ed.Dirty():
+		m.dialog = dialogNone
+		return tea.Batch(cmd, m.advance())
+	}
+	return tea.Batch(cmd, m.say("Saved", false))
+}
+
+func (m *Model) askName(problem string) tea.Cmd {
+	m.dialog, m.inputErr = dialogSaveAs, oneLine(problem)
+	m.input.SetValue(visible(m.file.Path))
+	m.input.CursorEnd()
+	return m.input.Focus()
+}
+
+func (m *Model) saveAs(name string) tea.Cmd {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		m.inputErr = "Type a file name"
+		return nil
+	}
+	if os.IsPathSeparator(name[len(name)-1]) {
+		m.inputErr = "That is a folder; add a file name"
+		return nil
+	}
+	if filepath.Ext(name) == "" {
+		name += ".md"
+	}
+	path, err := filepath.Abs(name)
+	if err != nil {
+		m.inputErr = oneLine(err.Error())
+		return nil
+	}
+	if m.saving {
+		m.inputErr = "Still saving; try again in a moment"
+		return nil
+	}
+	own := false
+	for _, t := range m.tabs {
+		if t.file.Path == "" || !platform.SamePath(t.file.Path, path) {
+			continue
+		}
+		if t != m.tab {
+			m.inputErr = "That file is open in another tab"
+			return nil
+		}
+		own = t.file.Exists
+	}
+	// The name may be taken, and then the question returns.
+	return tea.Batch(m.write(path, !own), m.wait())
+}
+
+// leave carries out a, asking first about every change it would lose. While
+// it is being decided a dialog blocks editing, so nothing typed in the
+// meantime can be lost.
+func (m *Model) leave(a after) tea.Cmd {
+	m.giveUp()
+	m.then = a
+	return m.advance()
+}
+
+// giveUp cancels whatever a dialog was about.
+func (m *Model) giveUp() {
+	m.dialog, m.then, m.loading, m.noWait = dialogNone, after{}, false, false
+	for _, t := range m.tabs {
+		t.dropped, t.given = false, false
+	}
+}
+
+// advance asks the next open question of m.then, waits for a running save, or
+// carries it out. Quitting would cut a running save short.
+func (m *Model) advance() tea.Cmd {
+	if m.then == (after{}) {
+		return nil
+	}
+	tabs := m.tabs
+	if t := m.then.close; t != nil {
+		tabs = []*tab{t}
+	}
+	wait := false
+	for _, t := range tabs {
+		covered := t.saving && (t.ed.Version() == t.savingV || t.again)
+		if t.ed.Dirty() && !t.dropped && !covered {
+			m.choose(t)
+			m.dialog = dialogUnsaved
+			m.question++
+			return nil
+		}
+		wait = wait || t.saving && !t.given
+	}
+	if wait || m.then.quit && len(m.changes) > 0 && !m.noWait {
+		return m.wait()
+	}
+	a := m.then
+	if a.quit {
+		m.quitting = true
+		return tea.Quit
+	}
+	m.giveUp()
+	return m.remove(a.close)
+}
+
+// wait shows that something is running, and after a while offers a way out.
+func (m *Model) wait() tea.Cmd {
+	m.dialog, m.slow = dialogWait, false
+	m.waitID++
+	return m.later(2*time.Second, slowMsg(m.waitID))
+}
+
+type slowMsg int
+
+// load opens path in a tab, or shows the tab that already has it. With must
+// set, a file that does not exist is an error instead of a new file.
+func (m *Model) load(path string, must bool) tea.Cmd {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return m.say("Not opened: "+err.Error(), true)
+	}
+	m.giveUp() // a dialog must not leave its plan behind
+	open := map[*tab]string{}
+	for _, t := range m.tabs {
+		if t.file.Path != "" {
+			open[t] = t.file.Path
+		}
+		if t.file.Path != "" && platform.SamePath(t.file.Path, abs) {
+			m.choose(t)
+			return m.remember(t.file, true)
+		}
+	}
+	m.loading = true
+	m.loadID++
+	id := m.loadID
+	return tea.Batch(m.wait(), func() tea.Msg {
+		f, err := fileio.Load(abs)
+		if err == nil && must && !f.Exists {
+			err = errGone
+		}
+		msg := loadedMsg{file: f, err: err, id: id, path: abs}
+		if err == nil {
+			// The same file can have two paths, through a link for example.
+			for t, path := range open {
+				if platform.SameFile(path, abs) {
+					msg.same = t
+				}
+			}
+		}
+		return msg
+	})
+}
+
+var errGone = errors.New("the file no longer exists")
+
+func (m *Model) loaded(msg loadedMsg) tea.Cmd {
+	if msg.id != m.loadID || !m.loading {
+		return nil
+	}
+	m.loading, m.dialog = false, dialogNone
+	if msg.err != nil {
+		cmd := m.say("Not opened: "+msg.err.Error(), true)
+		if errors.Is(msg.err, errGone) {
+			cmd = tea.Batch(cmd, m.remember(&fileio.File{Path: msg.path}, false))
+		}
+		return cmd
+	}
+	if msg.same != nil {
+		m.choose(msg.same)
+		return m.say("This file was already open under another path", false)
+	}
+	old := m.tab
+	t := m.add(msg.file)
+	t.mode = old.mode
+	m.choose(t)
+	if old.file.Path == "" && old.ed.Text() == "" && !old.ed.Dirty() && !old.saving {
+		m.remove(old) // an untouched untitled tab has served its purpose
+	}
+	return tea.Batch(m.count(), m.remember(t.file, true))
+}
+
+func (m *Model) openLink(target string) tea.Cmd {
+	if platform.WebURL(target) != "" {
+		return func() tea.Msg {
+			if err := platform.OpenURL(target); err != nil {
+				return noticeMsg{"Link not opened: " + err.Error(), true}
+			}
+			return noticeMsg{"Opened in your default app", false}
+		}
+	}
+	if m.file.Path == "" {
+		return m.say("Save this file before opening relative links", true)
+	}
+	doc, inputs, dir := m.doc, m.inputs, filepath.Dir(m.file.Path)
+	return func() tea.Msg {
+		path, err := platform.LocalFile(dir, target)
+		return linkMsg{doc, inputs, path, err}
+	}
+}
+
+type linkMsg struct {
+	doc    int
+	inputs int // anything pressed since means the user has moved on
+	path   string
+	err    error
+}
+
+func (m *Model) linkReady(msg linkMsg) tea.Cmd {
+	if msg.err != nil {
+		return m.say("Link not opened: "+msg.err.Error(), true)
+	}
+	if platform.SamePath(msg.path, m.file.Path) {
+		return m.say("That link points to this file", false)
+	}
+	return m.load(msg.path, true)
+}
+
+// reload reads the settings again and applies them everywhere.
+func (m *Model) reload() tea.Cmd {
+	return func() tea.Msg {
+		c, err := m.store.Load()
+		return configMsg{c, err}
+	}
+}
+
+type configMsg struct {
+	config config.Config
+	err    error
+}
+
+func (m *Model) configure(c config.Config) {
+	m.config = c
+	for _, t := range m.tabs {
+		t.apply(m)
+	}
+	m.resize()
+}

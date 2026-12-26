@@ -11,13 +11,16 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"rise/internal/config"
 	"rise/internal/fileio"
 )
 
 // newModel returns a model whose timers never fire, so tests do not wait.
-func newModel(f *fileio.File) *Model {
-	m := New(f)
+func newModel(files ...*fileio.File) *Model {
+	m := New(&config.Store{}, files...)
 	m.later = func(time.Duration, tea.Msg) tea.Cmd { return nil }
+	clock := time.Now()
+	m.now = func() time.Time { clock = clock.Add(time.Second); return clock } // nobody types fast here
 	return m
 }
 
@@ -32,6 +35,11 @@ func run(t *testing.T, m *Model, msg tea.Msg) (quit bool) {
 		msg, queue = queue[0], queue[1:]
 		switch msg := msg.(type) {
 		case nil:
+			continue
+		case tea.Cmd:
+			if msg != nil {
+				queue = append(queue, msg())
+			}
 			continue
 		case tea.QuitMsg:
 			return true
@@ -58,6 +66,18 @@ func press(t *testing.T, m *Model, names ...string) (quit bool) {
 		switch {
 		case strings.HasPrefix(n, "ctrl+"):
 			k = tea.KeyPressMsg{Code: rune(n[5]), Mod: tea.ModCtrl}
+			switch n {
+			case "ctrl+pgup":
+				k.Code = tea.KeyPgUp
+			case "ctrl+pgdown":
+				k.Code = tea.KeyPgDown
+			}
+		case strings.HasPrefix(n, "alt+"):
+			k = tea.KeyPressMsg{Code: rune(n[4]), Mod: tea.ModAlt}
+		case n == "down":
+			k = tea.KeyPressMsg{Code: tea.KeyDown}
+		case n == "up":
+			k = tea.KeyPressMsg{Code: tea.KeyUp}
 		case n == "enter":
 			k = tea.KeyPressMsg{Code: tea.KeyEnter}
 		case n == "esc":
@@ -219,9 +239,12 @@ func TestQuestionMark(t *testing.T) {
 	if m.dialog != dialogNone || m.ed.Text() != "?" {
 		t.Fatal("? must type a character in Edit")
 	}
-	press(t, m, "f1")
-	if !strings.Contains(screen(m), "Keyboard shortcuts") {
-		t.Fatal("F1 does not open help")
+	for _, k := range []string{"f1", "ctrl+g"} {
+		press(t, m, k)
+		if !strings.Contains(screen(m), "Keyboard shortcuts") {
+			t.Fatalf("%s does not open help", k)
+		}
+		press(t, m, "esc")
 	}
 	press(t, m, "esc", "ctrl+e", "?")
 	if m.dialog != dialogHelp {
@@ -251,10 +274,9 @@ func TestOpenLocalLink(t *testing.T) {
 	os.WriteFile(filepath.Join(filepath.Dir(p), "b.md"), []byte("second"), 0o644)
 	press(t, m, "Z")
 	run(t, m, m.openLink("b.md"))
-	if m.dialog != dialogUnsaved {
-		t.Fatal("unsaved text would be lost")
+	if m.tabs[0].ed.Text() != "Z[b](b.md)" || len(m.tabs) != 2 {
+		t.Fatal("unsaved text was lost")
 	}
-	press(t, m, "d")
 	if m.ed.Text() != "second" || filepath.Base(m.file.Path) != "b.md" {
 		t.Fatalf("opened %q", m.ed.Text())
 	}

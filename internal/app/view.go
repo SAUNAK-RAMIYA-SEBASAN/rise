@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -11,6 +12,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"rise/internal/config"
+	"rise/internal/editor"
+	"rise/internal/fileio"
+	"rise/internal/platform"
 	"rise/internal/term"
 )
 
@@ -18,14 +23,12 @@ func bind(help, desc string, k ...string) key.Binding {
 	return key.NewBinding(key.WithKeys(k...), key.WithHelp(help, desc))
 }
 
-// keys is the only place shortcuts are defined; the help screen reads it too.
+// keys and commands are the only places shortcuts are defined. The help screen
+// and the command palette read them too.
 var keys = struct {
-	Save, Quit, Toggle, Help, PreviewHelp, Reading, Copy, Cut, Paste key.Binding
+	Quit, PreviewHelp, Reading, Copy, Cut, Paste key.Binding
 }{
-	Save:        bind("Ctrl+S", "Save", "ctrl+s"),
 	Quit:        bind("Ctrl+Q", "Quit", "ctrl+q"),
-	Toggle:      bind("Ctrl+E", "Switch between Edit and Preview", "ctrl+e"),
-	Help:        bind("F1", "Show this help", "f1"),
 	PreviewHelp: bind("?", "Show this help", "?"),
 	Reading:     bind("R", "Reading view: hide or show the bars", "r", "R"),
 	Copy:        bind("Ctrl+C", "Copy", "ctrl+c"),
@@ -33,26 +36,74 @@ var keys = struct {
 	Paste:       bind("Ctrl+V", "Paste", "ctrl+v"),
 }
 
-// The two views handle these themselves, so they are only described here.
-var helpGroups = []struct {
+type command struct {
+	key key.Binding // without keys, it is only in the palette
+	run func(m *Model) tea.Cmd
+}
+
+var commands []command
+
+func init() { // not a literal: the palette refers back to commands
+	commands = []command{
+		{bind("Ctrl+E", "Switch between Edit and Preview", "ctrl+e"), func(m *Model) tea.Cmd { m.toggle(1 - m.mode); return nil }},
+		{bind("Ctrl+S", "Save", "ctrl+s"), (*Model).save},
+		{bind("", "Save as"), func(m *Model) tea.Cmd { return m.askName("") }},
+		{bind("Ctrl+O", "Open a file or a recent file", "ctrl+o"), (*Model).openFile},
+		{bind("Ctrl+N", "New tab", "ctrl+n"), (*Model).newTab},
+		{bind("Ctrl+W", "Close tab", "ctrl+w"), func(m *Model) tea.Cmd { return m.leave(after{close: m.tab}) }},
+		{bind("Ctrl+PgDn", "Next tab; Alt+1 to 9 picks one", "ctrl+pgdown"), func(m *Model) tea.Cmd { return m.step(1) }},
+		{bind("Ctrl+PgUp", "Previous tab", "ctrl+pgup"), func(m *Model) tea.Cmd { return m.step(-1) }},
+		{bind("Ctrl+F", "Find", "ctrl+f"), func(m *Model) tea.Cmd { return m.openFind(false) }},
+		{bind("Ctrl+R", "Find and replace", "ctrl+r"), func(m *Model) tea.Cmd { return m.openFind(true) }},
+		{bind("Ctrl+L", "Go to heading", "ctrl+l"), (*Model).outline},
+		{bind("Ctrl+P", "All commands", "ctrl+p"), (*Model).palette},
+		{bind("", "Reading view"), (*Model).toggleReading},
+		{bind("", "Turn line numbers on or off"), func(m *Model) tea.Cmd {
+			on := !m.config.LineNumbers
+			return m.change(func(c *config.Config) { c.LineNumbers = on })
+		}},
+		{bind("", "Turn colors on or off"), func(m *Model) tea.Cmd {
+			on := !m.config.Colors
+			return m.change(func(c *config.Config) { c.Colors = on })
+		}},
+		{bind("", "Open the settings file"), (*Model).openConfig},
+		{bind("Ctrl+G", "Show this help", "ctrl+g", "f1"), (*Model).help},
+		{keys.Quit, func(m *Model) tea.Cmd { return m.leave(after{quit: true}) }},
+	}
+}
+
+// helpGroups lists every shortcut. The two views handle most of theirs
+// themselves, so those are only described here.
+func helpGroups() []helpGroup {
+	var main []key.Binding
+	for _, c := range commands {
+		if c.key.Help().Key != "" {
+			main = append(main, c.key)
+		}
+	}
+	return []helpGroup{
+		{"Anywhere", main},
+		{"Edit", []key.Binding{
+			bind("Ctrl+Z / Ctrl+Y", "Undo / redo"), keys.Copy, keys.Cut, keys.Paste,
+			bind("Ctrl+A", "Select all"),
+			bind("Shift+move", "Select"),
+			bind("Ctrl+←/→", "Move by word"),
+			bind("Home / End", "Start / end of row"),
+			bind("Ctrl+Home/End", "Start / end of file"),
+			bind("Enter", "In a list, starts the next item"),
+		}},
+		{"Preview", []key.Binding{
+			keys.PreviewHelp, keys.Reading,
+			bind("Tab", "Next link; Shift+Tab goes back"),
+			bind("Enter", "Open the selected link"),
+			bind("↑ ↓ PgUp PgDn", "Scroll"),
+		}},
+	}
+}
+
+type helpGroup struct {
 	title string
 	keys  []key.Binding
-}{
-	{"Anywhere", []key.Binding{keys.Toggle, keys.Save, keys.Quit, keys.Help}},
-	{"Edit", []key.Binding{
-		bind("Ctrl+Z / Ctrl+Y", "Undo / redo"), keys.Copy, keys.Cut, keys.Paste,
-		bind("Ctrl+A", "Select all"),
-		bind("Shift+move", "Select"),
-		bind("Ctrl+←/→", "Move by word"),
-		bind("Home / End", "Start / end of row"),
-		bind("Ctrl+Home/End", "Start / end of file"),
-	}},
-	{"Preview", []key.Binding{
-		keys.PreviewHelp, keys.Reading,
-		bind("Tab", "Next link; Shift+Tab goes back"),
-		bind("Enter", "Open the selected link"),
-		bind("↑ ↓ PgUp PgDn", "Scroll"),
-	}},
 }
 
 type stats struct {
@@ -129,12 +180,111 @@ func (m *Model) toggleParts() []togglePart {
 	return []togglePart{{x: max(0, (m.width-len(label))/2), label: label, mode: m.mode, other: true}}
 }
 
+// toggleStart is the column where the toggle begins.
+func (m *Model) toggleStart() int {
+	parts := m.toggleParts()
+	if len(parts) == 2 {
+		return parts[0].x - 1 // the bracket
+	}
+	return parts[0].x
+}
+
+type tabSpot struct {
+	from, to int
+	tab      *tab
+}
+
+// tabName is the file's name, with its folder if another tab has the same.
+func (m *Model) tabName(t *tab) string {
+	if t.file.Path == "" {
+		return "Untitled"
+	}
+	name := filepath.Base(t.file.Path)
+	for _, o := range m.tabs {
+		if o != t && o.file.Path != "" && strings.EqualFold(filepath.Base(o.file.Path), name) {
+			name = filepath.Join(filepath.Base(filepath.Dir(t.file.Path)), name)
+			break
+		}
+	}
+	return oneLine(name)
+}
+
+// tabBar draws the tabs into width cells. The current one is always visible;
+// the others follow while they fit.
+func (m *Model) tabBar(width int) (string, []tabSpot) {
+	const longest = 24
+	label := func(t *tab) string {
+		name := m.tabName(t)
+		if lipgloss.Width(name) > longest {
+			name = term.Fit(name, longest-1) + "…"
+		}
+		if t.ed.Dirty() {
+			name = "● " + name
+		}
+		return " " + name + " "
+	}
+	at := slices.Index(m.tabs, m.tab)
+	first, last := at, at
+	used := lipgloss.Width(label(m.tab)) + 2 // room for the arrows
+	if len(m.tabs) == 1 {
+		used -= 2
+	}
+	for grown := true; grown; {
+		grown = false
+		if last+1 < len(m.tabs) {
+			if w := lipgloss.Width(label(m.tabs[last+1])) + 1; used+w <= width {
+				last, used, grown = last+1, used+w, true
+			}
+		}
+		if first > 0 {
+			if w := lipgloss.Width(label(m.tabs[first-1])) + 1; used+w <= width {
+				first, used, grown = first-1, used+w, true
+			}
+		}
+	}
+	var b strings.Builder
+	var spots []tabSpot
+	x := 0
+	if first > 0 {
+		b.WriteString("‹")
+		x++
+	}
+	for i := first; i <= last; i++ {
+		t := m.tabs[i]
+		if i > first {
+			b.WriteString(m.theme.Muted.Render("│"))
+			x++
+		}
+		text := label(t)
+		if room := width - x; lipgloss.Width(text) > room { // only the current tab
+			text = term.Fit(text, max(0, room-1)) + "…"
+			if room <= 0 {
+				text = ""
+			}
+		}
+		w := lipgloss.Width(text)
+		spots = append(spots, tabSpot{min(x, width), min(x+w, width), t})
+		style := m.theme.Muted
+		if t == m.tab {
+			style = m.theme.Strong
+			if len(m.tabs) > 1 {
+				style = style.Underline(true)
+			}
+		}
+		b.WriteString(style.Render(text))
+		x += w
+	}
+	if last < len(m.tabs)-1 {
+		b.WriteString("›")
+	}
+	return term.Fit(b.String(), width), spots
+}
+
 func (m *Model) topBar() string {
 	parts := m.toggleParts()
 	var mid strings.Builder
-	start := parts[0].x
+	start := m.toggleStart()
 	if len(parts) == 2 {
-		start--
 		style := func(on mode) lipgloss.Style {
 			if m.mode == on {
 				return m.theme.Active
@@ -145,17 +295,7 @@ func (m *Model) topBar() string {
 	} else {
 		mid.WriteString(m.theme.Active.Render(parts[0].label))
 	}
-	name := "Untitled"
-	if m.file.Path != "" {
-		name = oneLine(filepath.Base(m.file.Path))
-	}
-	if m.ed.Dirty() {
-		name = "● " + name
-	}
-	left := term.Fit(" "+name, max(0, start-1))
-	if lipgloss.Width(" "+name) > start-1 && start > 4 {
-		left = term.Fit(" "+name, start-2) + "…"
-	}
+	left, _ := m.tabBar(start)
 	state := "Saved"
 	switch {
 	case m.saving:
@@ -169,7 +309,7 @@ func (m *Model) topBar() string {
 	case !m.file.Exists:
 		state = "New file"
 	}
-	line := term.Fit(left, start) + mid.String()
+	line := left + mid.String()
 	if gap := m.width - lipgloss.Width(line) - lipgloss.Width(state) - 1; gap > 0 {
 		line += strings.Repeat(" ", gap) + m.theme.Muted.Render(state)
 	}
@@ -191,29 +331,27 @@ func (m *Model) bottomBar() string {
 		}
 		return term.Fit(term.Fit(" "+style.Render(m.notice.text), room)+button, m.width)
 	}
-	pos := m.ed.Position()
-	left := fmt.Sprintf(" Ln %d, Col %d", pos.Line+1, pos.Col+1)
+	// The hints matter most, above all the key that opens the help. Add them,
+	// then the details, while they fit.
+	help := "Ctrl+G help"
 	if m.mode == modePreview {
-		left = fmt.Sprintf(" Line %d of %d", m.pv.TopLine()+1, m.ed.LineCount())
+		help = "? help"
 	}
-	// Add details from most to least useful while they still fit.
-	details := []string{
-		fmt.Sprintf("%d words", m.stats.words), m.stats.ending(), m.file.Format.String(),
-	}
-	for _, d := range details {
-		if lipgloss.Width(left)+3+len(d) >= room {
-			break
+	hints := []string{help, "Ctrl+E switch", "Ctrl+P commands", "Ctrl+S save"}
+	details := []string{plural(m.stats.words, "word", "words"), m.stats.ending(), m.file.Format.String()}
+	left, right := "", ""
+	for i := range hints {
+		if lipgloss.Width(left)+lipgloss.Width(right)+len(hints[i])+4 < room {
+			right += hints[i] + "  "
 		}
-		left += " · " + d
-	}
-	hints := ""
-	for _, h := range []string{"Ctrl+E switch", "Ctrl+S save", "Ctrl+Q quit"} {
-		if lipgloss.Width(left)+lipgloss.Width(hints)+len(h)+4 >= room {
-			break
+		if i < len(details) && lipgloss.Width(left)+lipgloss.Width(right)+len(details[i])+4 < room {
+			if left != "" {
+				left += " ·"
+			}
+			left += " " + details[i]
 		}
-		hints += h + "  "
 	}
-	line := term.Fit(left, room-lipgloss.Width(hints)) + m.theme.Muted.Render(hints)
+	line := term.Fit(left, room-lipgloss.Width(right)) + m.theme.Muted.Render(right)
 	return term.Fit(term.Fit(line, room)+button, m.width)
 }
 
@@ -237,20 +375,37 @@ func (m *Model) View() tea.View {
 		v.Cursor = tea.NewCursor(x, y+top)
 	}
 	if m.bars() {
-		content = m.topBar() + "\n" + content + "\n" + m.bottomBar()
+		rows := []string{m.topBar(), content}
+		if m.find.open {
+			find, x, y := m.findBar()
+			rows = append(rows, find...)
+			if m.dialog == dialogNone && m.find.active() != nil {
+				v.Cursor = nil
+				if row := m.height - m.footer() + y; row < m.height {
+					v.Cursor = tea.NewCursor(x, row)
+				}
+			}
+		}
+		rows = append(rows, m.bottomBar())
+		content = strings.Join(rows[:2+m.footer()], "\n")
 	}
 	if m.dialog != dialogNone {
 		box, cx, cy := m.dialogBox()
-		x, y := max(0, (m.width-lipgloss.Width(box))/2), max(0, (m.height-lipgloss.Height(box))/2)
+		x, y := m.dialogAt(box)
 		content = lipgloss.NewCompositor(
 			lipgloss.NewLayer(content), lipgloss.NewLayer(box).X(x).Y(y).Z(1),
 		).Render()
-		if m.dialog == dialogSaveAs {
+		if m.dialog == dialogSaveAs || m.dialog == dialogPicker {
 			v.Cursor = tea.NewCursor(x+cx, y+cy)
 		}
 	}
 	v.SetContent(content)
 	return v
+}
+
+// dialogAt is where the dialog's top-left corner goes.
+func (m *Model) dialogAt(box string) (x, y int) {
+	return max(0, (m.width-lipgloss.Width(box))/2), max(0, (m.height-lipgloss.Height(box))/2)
 }
 
 // dialogBox draws the open dialog, never larger than the screen, and returns
@@ -261,7 +416,7 @@ func (m *Model) dialogBox() (box string, cx, cy int) {
 	switch m.dialog {
 	case dialogHelp:
 		title = "Keyboard shortcuts"
-		for i, g := range helpGroups {
+		for i, g := range helpGroups() {
 			if i > 0 {
 				lines = append(lines, "")
 			}
@@ -273,14 +428,16 @@ func (m *Model) dialogBox() (box string, cx, cy int) {
 		lines = append(lines, "", m.theme.Muted.Render("Esc closes this"))
 	case dialogUnsaved:
 		title = "Unsaved changes"
-		lines = []string{"Save them first?", "", "S  Save", "D  Discard changes", "Esc  Go back"}
+		lines = []string{"Save " + shorten(m.tabName(m.tab), 40) + " first?", "", "S  Save", "D  Discard changes", "Esc  Go back"}
 	case dialogWait:
 		title = "Saving…"
 		lines = []string{"Esc  Go back"}
 		if m.loading {
 			title = "Opening…"
 		} else if m.then.quit {
-			lines = append(lines, "Ctrl+Q  Quit without waiting; this save may be lost")
+			if m.slow {
+				lines = append(lines, forceQuit)
+			}
 		}
 	case dialogSaveAs:
 		title = "Save as"
@@ -289,6 +446,38 @@ func (m *Model) dialogBox() (box string, cx, cy int) {
 			lines[1] = m.theme.Error.Render(m.inputErr)
 		}
 	}
+	if m.dialog == dialogPicker {
+		title = m.picker.title
+		lines = m.pickerLines(max(0, min(pickerWidth, m.width-4)))
+	}
+	// Short windows lose the blank rows first, then the border, then the title,
+	// so that the keys and the selected entry stay visible.
+	border, gap := true, m.dialog != dialogPicker
+	switch {
+	case m.dialog == dialogPicker:
+		border = m.height >= 6
+		if m.height < 4 {
+			title = ""
+		}
+	case m.dialog == dialogHelp:
+		if m.height < 6 {
+			border, gap, title = false, false, ""
+		}
+	case len(lines)+4 > m.height:
+		gap = false
+		lines = slices.DeleteFunc(lines, func(l string) bool { return l == "" })
+		border = len(lines)+3 <= m.height
+		if len(lines)+1 > m.height {
+			title = ""
+			if m.dialog == dialogUnsaved {
+				lines = []string{shortAnswers}
+			}
+		}
+	}
+	space := m.width
+	if border {
+		space -= 4
+	}
 	inner := lipgloss.Width(title)
 	for _, l := range lines {
 		inner = max(inner, lipgloss.Width(l))
@@ -296,28 +485,148 @@ func (m *Model) dialogBox() (box string, cx, cy int) {
 	if m.dialog == dialogSaveAs {
 		inner = max(inner, m.input.Width()+1)
 	}
-	inner = max(0, min(inner, m.width-4))
-	rows := max(0, m.height-4) // border, title and the line under it
+	inner = max(0, min(inner, space))
+	var out []string
+	if title != "" {
+		out = append(out, term.Fit(m.theme.Strong.Render(title), inner))
+	}
+	if gap {
+		out = append(out, strings.Repeat(" ", inner))
+	}
+	rows := m.height - len(out)
+	if border {
+		rows -= 2
+	}
+	rows = max(0, rows)
 	if m.dialog == dialogHelp {
 		m.helpTop = max(0, min(m.helpTop, len(lines)-rows))
 		lines = lines[m.helpTop:]
 	}
-	lines = lines[:min(len(lines), rows)]
-	out := []string{term.Fit(m.theme.Strong.Render(title), inner), strings.Repeat(" ", inner)}
-	for _, l := range lines {
+	cy = len(out) // the row of the text field
+	for _, l := range lines[:min(len(lines), rows)] {
 		out = append(out, term.Fit(l, inner))
 	}
-	box = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1).Render(strings.Join(out, "\n"))
-	if w := lipgloss.Width(box); w > m.width || lipgloss.Height(box) > m.height {
+	box = strings.Join(out, "\n")
+	if border {
+		box = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).Padding(0, 1).Render(box)
+		cx, cy = 2, cy+1
+	}
+	if lipgloss.Width(box) > m.width { // not even room for the border
 		cut := strings.Split(box, "\n")
-		cut = cut[:min(len(cut), m.height)]
 		for i := range cut {
-			cut[i] = term.Fit(cut[i], min(w, m.width))
+			cut[i] = term.Fit(cut[i], m.width)
 		}
 		box = strings.Join(cut, "\n")
 	}
-	if c := m.input.Cursor(); c != nil {
-		cx = c.X
+	in := m.input
+	if m.dialog == dialogPicker {
+		in, cx = m.picker.input, cx+2
 	}
-	return box, min(cx+2, max(0, m.width-1)), 3
+	if c := in.Cursor(); c != nil {
+		cx += c.X
+	}
+	return box, max(0, min(cx, m.width-1)), max(0, min(cy, m.height-1))
+}
+
+const (
+	shortAnswers = "S save, D discard, Esc back"
+	forceQuit    = "Ctrl+Q  Quit, may lose this save"
+)
+
+// readable reports whether the answers of the unsaved-changes question are on
+// the screen. If not, only Esc works.
+func (m *Model) readable() bool {
+	return m.height >= 5 && m.width >= 22 || m.height >= 1 && m.width >= len(shortAnswers)
+}
+
+func lineLabel(line int) string { return fmt.Sprintf("line %d", line+1) }
+
+// change applies a setting and keeps it. Changes are written one at a time,
+// since commands have no order.
+func (m *Model) change(f func(*config.Config)) tea.Cmd {
+	for _, t := range m.tabs {
+		if m.isSettings(t) && t.ed.Dirty() {
+			return m.say("Save the settings file first", true)
+		}
+	}
+	c := m.config
+	f(&c)
+	m.configure(c)
+	m.changes = append(m.changes, f)
+	if len(m.changes) > 1 {
+		return nil
+	}
+	return m.writeChange()
+}
+
+type configSavedMsg struct {
+	err  error
+	file *fileio.File // the settings file as it is now
+}
+
+func (m *Model) isSettings(t *tab) bool {
+	return t.file.Path != "" && platform.SamePath(t.file.Path, m.store.Path())
+}
+
+func (m *Model) writeChange() tea.Cmd {
+	store, f := m.store, m.changes[0]
+	return func() tea.Msg {
+		msg := configSavedMsg{err: store.Update(f)}
+		if msg.err == nil && store.Path() != "" {
+			msg.file, _ = fileio.Load(store.Path())
+		}
+		return msg
+	}
+}
+
+func (m *Model) configSaved(msg configSavedMsg) tea.Cmd {
+	m.changes = m.changes[1:]
+	var cmd tea.Cmd
+	if msg.err != nil {
+		cmd = m.say("Changed for now only: "+msg.err.Error(), true)
+	}
+	for _, t := range m.tabs {
+		if msg.file == nil || !m.isSettings(t) {
+			continue
+		}
+		if t.ed.Dirty() {
+			cmd = m.say("The settings file has changed on disk since you opened it", true)
+			continue
+		}
+		// Show what was written, or saving this tab would undo it.
+		t.ed = editor.New(msg.file.Text, m.theme)
+		t.file = msg.file
+		t.file.Text = ""
+		t.dropPreview(m)
+		m.resize()
+		cmd = tea.Batch(cmd, t.count())
+	}
+	if len(m.changes) > 0 {
+		return tea.Batch(cmd, m.writeChange())
+	}
+	if m.dialog == dialogWait && !m.loading && m.then.quit {
+		m.dialog = dialogNone
+		cmd = tea.Batch(cmd, m.advance())
+	}
+	return cmd
+}
+
+func (m *Model) openConfig() tea.Cmd {
+	path, c := m.store.Path(), m.config
+	if path == "" {
+		return m.say("There is no settings folder on this system", true)
+	}
+	for _, t := range m.tabs {
+		if platform.SamePath(t.file.Path, path) {
+			m.choose(t)
+			return nil
+		}
+	}
+	load, id := m.load(path, true), m.loadID
+	return func() tea.Msg {
+		if err := m.store.Create(c); err != nil {
+			return loadedMsg{err: err, id: id, path: path}
+		}
+		return load()
+	}
 }
