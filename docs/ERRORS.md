@@ -16,6 +16,12 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2026-12-26: Tests that only passed on this computer
+- Happened: the first GitHub run failed on Windows and on Linux, though the app was fine.
+- Cause: a test compared a long Windows path with its short form (`RUNNER~1`), and time limits did not allow for the race detector, which had never been run.
+- Rule: compare paths with `platform.SamePath` or by file name. Multiply time limits in tests by `testspeed.Slower`.
+- Guard: CI
+
 ## 2026-12-26: Typed into a shell instead of the app
 - Happened: a test sent its text before `rise` had started, so the text went to the shell.
 - Cause: it waited a fixed 4 seconds instead of looking at the screen.
