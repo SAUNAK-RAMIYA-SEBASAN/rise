@@ -16,6 +16,18 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2026-12-26: Measured somebody else's process
+- Happened: memory was measured for every process named `rise`, which was the user's own open window, while the build under test had not even started.
+- Cause: processes were picked by name, and nothing checked that the app had started.
+- Rule: pick processes by path or ID, check the screen first, and never close a `rise` you did not start.
+- Guard: none
+
+## 2026-12-26: Dialogs acted on things the user could not see
+- Happened: a repeated `Ctrl+Q` or `D` answered a question before it was drawn, a late link replaced a question but left its plan to quit, and small windows hid the answers that still worked.
+- Cause: a dialog and its plan (`m.then`) could change separately, and keys were handled without checking what was on the screen.
+- Rule: end a dialog only through `giveUp` or `advance`, ignore late messages while one is open, and never act on a key whose effect is not visible.
+- Guard: `internal/app/review_test.go`
+
 ## 2026-12-26: Background work raced the next key press
 - Happened: quitting could cut off a running save, a second `Ctrl+S` was dropped, keys overtook a paste, and "Discard" threw text away before the next file had loaded.
 - Cause: `Update` was written as if a `tea.Cmd` finished before the next message. Bubble Tea also does not wait for running commands when it quits.
@@ -37,7 +49,7 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 ## 2026-12-26: Treated an idle worker as a finished one
 - Happened: `herdr agent wait` returned while a worker was only at a permission prompt, and later while its tests ran in the background.
 - Cause: `idle` and `blocked` both end the wait, and neither means the work is done.
-- Rule: wait for the worker's report file, and check for `blocked` along the way.
+- Rule: wait for the worker's report file, and check for `blocked` along the way. Look at workers by name: the lead's own pane is idle too while it waits.
 - Guard: none
 
 ## 2026-12-25: Python crashed printing Unicode on Windows

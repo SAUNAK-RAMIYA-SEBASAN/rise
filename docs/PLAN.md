@@ -10,9 +10,10 @@
 ## Layout
 - **Top row:** file tabs on the left, `[ Edit | Preview ]` centered, file state on the right. Click it or press `Ctrl+E`.
 - **Middle:** one full-width view, never both. Outline, find and file picker open as temporary overlays.
-- **Bottom row:** line/column, words, encoding, line endings and key hints. On narrow windows, details drop out before the toggle does.
+- **Line numbers:** a column on the left in Edit, Preview and reading view, always numbering the lines of the file. Wrapped rows and rows with no line of their own stay blank. It hides when the window is very narrow.
+- **Bottom row:** words, encoding, line endings and key hints. On narrow windows, details drop out before the toggle does.
 - **Wrap:** recalculated on every resize, at word boundaries, with hanging indents for lists and quotes, and correct emoji/CJK widths. The file itself is never re-wrapped. Preview text is capped near 100 columns and centered, adjustable; tables and code can use the full width.
-- **Keymap help:** `?` in Preview opens an overlay of all shortcuts, grouped by task; `Esc` or `?` closes it. In Edit, `?` has to type a question mark, so `F1` or clicking the `?` in the bottom row opens it from either view.
+- **Keymap help:** `?` in Preview opens an overlay of all shortcuts, grouped by task; `Esc` or `?` closes it. In Edit, `?` has to type a question mark, so `Ctrl+G` opens it from every view (`F1` and clicking the `?` in the bottom row work too; some terminals, such as Zed's, keep `F1`). The bottom row always shows the key that works.
 
 ## Your features: keep
 - **Editing:** highlighting, list continuation, find/replace, word wrap, tabs with separate undo, command-line opening, ten recent files, BOM and line endings preserved.
@@ -30,7 +31,7 @@
 - **Drawn menus** become one searchable command palette. **Reading view** becomes Preview with the bars hidden.
 - **Sub/superscript:** easy; Unicode where characters exist (x², H₂O), otherwise `^(...)` or `_(...)`.
 - **Math:** we support a common LaTeX subset. Inline math becomes Unicode (α ≤ β, √x, a/b); block math is drawn over several lines for fractions, roots, sums, integrals and matrices. Anything unsupported shows its source, never a wrong formula.
-- **128 MB limit:** 25 MB, checked before reading. To stay responsive, we wrap and highlight only what is near the screen, store undo as small edits, render Preview in the background, and write recovery copies only after changes.
+- **128 MB limit:** 10 MB, checked before reading. To stay responsive, we wrap and highlight only what is near the screen, store undo as small edits, render Preview in the background, and write recovery copies only after changes.
 
 ## Your features: drop
 - **Not possible or not ours:** window size and position (the terminal owns them), and Windows UI Automation (the terminal exposes the text). A plain-text `rise --print file.md` helps screen readers instead.
@@ -47,7 +48,7 @@
 Step 1 is groundwork; from step 2 on, each step ends with a usable app. The next step starts only when the current one's checks pass.
 
 1. **Files and safety base**
-   - Open from the command line, 25 MB check, encoding, BOM and line endings kept, atomic save.
+   - Open from the command line, 10 MB check, encoding, BOM and line endings kept, atomic save.
    - Strip terminal escape codes from everything shown.
    - Project setup: Go module, `.gitignore`, GitHub Actions workflow.
 2. **Editor**
@@ -74,7 +75,7 @@ Step 1 is groundwork; from step 2 on, each step ends with a usable app. The next
 - Screen snapshots at 40, 80 and 200 columns, and a manual run on Windows, in Windows Terminal and your current terminal.
 - macOS and Linux must compile at every step. A GitHub Actions workflow, added in step 1, runs the automated tests on all three systems at each push. Nobody will have tried macOS and Linux by hand, and the README will say so.
 - Step 1: open/save is byte-exact, and an interrupted save never damages the original.
-- Step 2: wrapping, undo, and smooth typing in a 25 MB file.
+- Step 2: wrapping, undo, and smooth typing in a file at the size limit.
 - Step 3: hostile files (HTML, escape codes, unsafe links) do nothing. Step 5: kill the app and recover the text.
 - Step 6: oversized, corrupt and network-path images are refused.
 
@@ -84,16 +85,23 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - **Wave 2, step 4:** lead plus the same two workers.
 - **Waves 3 to 5, steps 5, 6 and 7:** one agent each, because the work sits in the same files.
 
-## Known limits after wave 1
+## Known limits after wave 2
 - Saving does not notice that another program changed the file, so it overwrites that change. Step 5 fixes this.
-- **Very large files in Preview:** a 25 MB file takes from 4 s to over 20 s to appear, and dense ones use up to 2.7 GB of memory. Rendering only what is near the screen would fix both.
+- **Very large files in Preview:** 10 MB of ordinary text appears in 1 to 1.5 s. Lists inside lists, definition lists and single list items with thousands of paragraphs are the slowest: several seconds for 4 to 10 MB. It happens in the background. Hostile files, such as lists nested 200 deep, can make one key press take up to a second.
+- **Code colors:** only the first screen with a long code block can lag (about 40 ms for 4 KB of Python). Blocks that take over 50 ms stay in one color. Loading chroma adds about 35 ms to every start.
+- **Edit colors** look at one line at a time, so emphasis or a link that goes on in the next line is not colored.
+- The outline lists the first 5,000 headings.
+- A file open in rise does not follow changes made elsewhere, including the settings file.
 - **One enormous line:** a line of several MB that is not plain English text is slow to open and to resize (2 s for 5 MB). Normal files are not affected.
 - Extreme documents end with "Preview stops here" or show markup as text. The limits are in `internal/preview`.
-- Code blocks have one color. A highlighter needs a new dependency, so ask first.
 - Saving replaces the file, so other hard links to it keep the old text.
 - The module is named `rise`, so `go install` from GitHub will not work until it is renamed.
 - macOS and Linux compile and pass `go vet`, but nobody has run them.
 
 ## Decisions
-- **Shortcuts:** standard keys, no Vim mode: `Ctrl+S` save, `Ctrl+F` find, `Ctrl+Z`/`Ctrl+Y` undo/redo, `Ctrl+C`/`Ctrl+X`/`Ctrl+V` clipboard, `Ctrl+Q` quit. These work in terminals; where one reserves a key (such as `Ctrl+Tab`), we pick another and list it in the keymap help.
+- **Speed and memory:** the app must feel instant and stay light. Targets: everyday files open and switch views without a visible wait, no key press takes over 16 ms, and memory stays under about 50 MB. Preview lays out only what is near the screen.
+- **Code colors:** chroma, mapped to the 16 terminal colors. Tree-sitter was rejected because its Go version needs a C compiler and one grammar per language.
+- **Shortcuts:** standard keys, no Vim mode: `Ctrl+S` save, `Ctrl+F` find, `Ctrl+Z`/`Ctrl+Y` undo/redo, `Ctrl+C`/`Ctrl+X`/`Ctrl+V` clipboard, `Ctrl+Q` quit, `Ctrl+O` open, `Ctrl+N`/`Ctrl+W` new and close tab, `Ctrl+PgUp`/`Ctrl+PgDn` and `Alt+1` to `9` switch tabs, `Ctrl+R` replace, `Ctrl+L` headings, `Ctrl+P` commands. These work in terminals; where one reserves a key (such as `Ctrl+Tab`), we pick another and list it in the keymap help.
+- **Tabs and links:** a file opens in its own tab, and a file already open is shown instead of opened twice. Links to local files open a tab too.
+- **Settings** (`config.json`: `line_numbers`, `colors`, `text_width`) and recent files are kept in `%APPDATA%\rise`, or the matching folder on macOS and Linux.
 - **Git:** the project goes on GitHub, and you run every git command. At the end of each step I give you the commands to copy, with messages tagged `feat:`, `fix:`, `docs:`, `test:`, `chore:` and so on. I never run git myself.

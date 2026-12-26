@@ -119,6 +119,79 @@ func (p *Preview) ScrollToLine(line int) // nearest block at or before line; cla
 
 A `*Document` never changes after `Render` returns it. Keys: `up`, `down`, `pgup`, `pgdown`, `space`, `home`, `end`, `tab` and `shift+tab` to move between links, `enter` to open one. Mouse: wheel, and click on a link. `?` and `f1` go to the lead.
 
+### Wave 2 additions
+
+Everything above still holds unless this section changes it. Each worker does **part A first**, gets its package green, writes `.agents/<role>-partA.md` (a few lines with the measured numbers), then goes straight on to part B.
+
+**Shared, finished:** `term.GutterWidth` and `term.Gutter` draw the line-number column; `term.Theme` has `Match`, `LineNumber`, `LineNumberCurrent` and the code styles `Keyword`, `String`, `Comment`, `Number`, `Function`, `Type`.
+
+**editor, part A: line numbers**
+
+- The column is at the left, its width from `term.GutterWidth(LineCount(), width)`. The caret's line is current. Wrapped rows are blank. `Cursor()` and mouse positions account for it; a click on a number puts the caret at the start of that row.
+- When the width of the column changes (999 to 1,000 lines), text rewraps correctly and the caret stays visible.
+
+```go
+func (e *Editor) SetLineNumbers(on bool) // on by default
+```
+
+**editor, part B: highlighting, lists, find and replace**
+
+```go
+func (e *Editor) SetHighlight(on bool) // on by default
+func (e *Editor) GoTo(line int)        // caret to the start of line, near the top of the view; clamps
+
+type Query struct {
+	Text      string
+	MatchCase bool
+}
+
+func (e *Editor) SetQuery(q Query)            // marks visible matches; empty Text clears
+func (e *Editor) FindNext(forward bool) bool  // selects the next match from the selection, wrapping round; false if none
+func (e *Editor) FindFrom(line, col int) bool // selects the first match at or after a position, wrapping round; for search while typing
+func (e *Editor) Matches() (current, total int) // current is 1-based, 0 if no match is selected; cheap when nothing changed
+func (e *Editor) Replace(with string) bool    // if a match is selected, replaces it; then selects the next one
+func (e *Editor) ReplaceAll(with string) int  // one undo step; returns the count
+```
+
+- Highlighting marks Markdown source: headings, emphasis, code, fenced blocks, links, lists, quotes, frontmatter, math. It colors only, never moves or hides text, and works per line from a cached state so an edit does not rescan the file. Embedded code is one color.
+- `enter` in a list, task or quote continues it: same indent and marker, the next number, an unchecked box. On an empty item it removes the marker instead. Not inside a code block, with a selection, or before the marker's end. Marker and line break are one undo step. Following numbers are not renumbered.
+- Find is plain text, not patterns. Ignoring case must never return positions that split a cluster or a `\r\n`, even where upper and lower case differ in length (`İ`, `ß`). Replacement text is inserted as is and is not searched again. A query cannot span lines.
+
+**preview, part A: line numbers, and less memory**
+
+```go
+func (p *Preview) SetSourceLines(n int)   // lines in the file, for the width of the column; set before ContentWidth
+func (p *Preview) SetLineNumbers(on bool) // on by default
+```
+
+- A row shows the number of the source line it starts from. Rows that continue a paragraph, table row or code line, and decoration, stay blank. No number appears twice, and numbers never go down. `ContentWidth` leaves out the column. No row is current.
+- **Lay out only what is near the screen.** `Render` keeps its signature but may do much less: parse, and prepare blocks for layout on demand. `*Document` no longer has to be unchanged after `Render`, but only the UI goroutine touches it then. The scrollbar may be an estimate that is exact at both ends. `NewCache` stays; the cache may become small or do nothing.
+- Everything found in wave 1 must still hold: same place on toggle, output limits, cancelling, hostile input, links reachable in order with `tab` across the whole document, `end` reaching the true end.
+- **Targets:** a 100 KB file renders in under 50 ms and holds under 10 MB. A 10 MB ordinary file: under 2 s, and under 300 MB at peak. A dense 10 MB file (short list items): under 5 s, and under 700 MB. No key press or `View()` over 16 ms on ordinary text. Report real numbers, met or not.
+
+**preview, part B: code colors and headings**
+
+```go
+type Heading struct {
+	Level int    // 1 to 6
+	Text  string // plain and sanitized
+	Line  int    // 0-based source line
+}
+
+func Headings(ctx context.Context, src string) ([]Heading, error) // same headings Preview shows; none from frontmatter or code
+
+// Options gains:
+//	MaxText   int  // widest text column; 0 means 100
+//	Highlight bool // color code blocks
+```
+
+- Code blocks use `github.com/alecthomas/chroma/v2` lexers only, mapped to the theme styles. No chroma styles, formatters or language guessing: a missing or unknown language stays in one color. Mermaid stays plain.
+- Color only blocks near the screen, load lexers only when needed, and leave blocks over 64 KB, or that take over 50 ms, in one color. The text shown must be the same with and without color. Token text still goes through the sanitizer.
+
+**preview, after review:** looking for the next link may take many key presses' worth of time, so `Update` works for about 10 ms and then returns a command that delivers a `preview.SeekMsg`. The app passes that message to the current tab's `Update`. A `SeekMsg` for another `Preview` or document, or one that arrives after any later key, click or `SetDocument`, does nothing.
+
+**lead:** tabs, open dialog with recent files, outline, find bar, command palette, config file, all in `internal/app` and `internal/config`. The lead handles these keys first, so no view sees them: `ctrl+f`, `ctrl+r`, `ctrl+o`, `ctrl+n`, `ctrl+w`, `ctrl+p`, `ctrl+l`, `ctrl+g`, `ctrl+pgup`, `ctrl+pgdown`, `alt+1` to `alt+9`.
+
 ## 6. Edge cases that must work and be tested
 
 **Both views**
@@ -136,7 +209,7 @@ A `*Document` never changes after `Render` returns it. Keys: `up`, `down`, `pgup
 - `MarkSaved(v)` with an older `v` than the current one leaves the editor dirty.
 - Moving up and down across wrapped rows keeps the desired column. The caret at a wrap point has one defined place.
 - Wrapped list and quote lines get a hanging indent, dropped when it would use more than half the width.
-- **25 MB:** a key press plus `View()` averages under 16 ms, measured by a benchmark with the caret in the middle. Do not wrap or copy the whole text on each key.
+- **10 MB (the size limit):** a key press plus `View()` averages under 16 ms, measured by a benchmark with the caret in the middle. Do not wrap or copy the whole text on each key.
 
 **preview**
 - Every feature in step 3 of the plan has a test.
@@ -148,7 +221,7 @@ A `*Document` never changes after `Render` returns it. Keys: `up`, `down`, `pgup
 - Unsupported or unclosed math shows its source. `$5 and $10` is not math. Nothing inside code is changed.
 - A repeated or undefined footnote does not crash.
 - The same block rendered twice at the same width comes from the cache; a different width does not.
-- Report the time and memory `Render` takes for a 25 MB file, whatever they are.
+- Report the time and memory `Render` takes for a 10 MB file, whatever they are.
 
 ## 7. Definition of done, for a worker
 

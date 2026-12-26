@@ -6,7 +6,7 @@ A terminal Markdown editor and preview, written in Go. One full-width view at a 
 - `docs/CONTRACT.md`: who owns which files, the API between packages, edge cases, and how agents work together in herdr.
 - `docs/ERRORS.md`: past mistakes and the rules that prevent them (loaded below).
 
-**Status:** wave 1 (steps 1 to 3) is finished. Next is wave 2 (step 4), only once the user says to start. The lead updates this line when a wave is finished.
+**Status:** waves 1 and 2 (steps 1 to 4) are finished. Next is wave 3 (step 5), only once the user says to start. The lead updates this line when a wave is finished.
 
 @docs/ERRORS.md
 
@@ -23,7 +23,7 @@ If your prompt gives you a worker role, `docs/CONTRACT.md` applies first: change
 ## Commands
 
 - Run: `go run . file.md`
-- Check before calling anything done: `gofmt -l .` (must print nothing), `go vet ./...`, `go test ./...`
+- Check before calling anything done: `gofmt -l .` (must print nothing), `go vet ./...`, `go test ./...` (`RISE_LONG_TESTS=1` and `RISE_SEEDS=2000` run the long random tests)
 - Cross-compile check, in Bash: `GOOS=linux go build -o /dev/null .` and `GOOS=darwin go build -o /dev/null .`
 
 ## Decisions not to undo
@@ -31,8 +31,8 @@ If your prompt gives you a worker role, `docs/CONTRACT.md` applies first: change
 - **Own editor widget**, not Bubbles `textarea`: that caps at 10,000 lines and has no undo or per-token styling.
 - **Own preview renderer on the goldmark AST**, not Glamour: Glamour returns one string with no source positions.
 - **Colors:** only the terminal's default foreground/background and the 16 ANSI colors. No hex, no 256-color values, no `LightDark` pairs. Images are the one exception. Never rely on color alone; `NO_COLOR` must stay usable.
-- **Shortcuts:** standard keys, no Vim mode. `?` opens help in Preview only, because in Edit it must type a character; `F1` works in both.
-- **Files:** 25 MB limit, checked before reading. Editing never changes the BOM or line endings the user didn't touch.
+- **Shortcuts:** standard keys, no Vim mode. `?` opens help in Preview only, because in Edit it must type a character. `Ctrl+G` works everywhere; `F1` too, but some terminals keep it. Always show the working key on screen.
+- **Files:** 10 MB limit, checked before reading. Editing never changes the BOM or line endings the user didn't touch.
 
 ## Safety rules
 
@@ -52,6 +52,7 @@ Checked against these versions on 2026-12-25. If `go.mod` differs, recheck with 
 - `charm.land/bubbles/v2` v2.2.2
 - `charm.land/lipgloss/v2` v2.1.1
 - `github.com/yuin/goldmark` v1.8.8
+- `github.com/alecthomas/chroma/v2` v2.27.0 (code blocks in Preview only)
 
 Most examples online are for v1. Never import `github.com/charmbracelet/{bubbletea,bubbles,lipgloss}`; when unsure of an API, run `go doc charm.land/bubbletea/v2.Name` instead of guessing.
 
@@ -95,11 +96,18 @@ Most examples online are for v1. Never import `github.com/charmbracelet/{bubblet
 - Map nodes to source with `node.Pos()`. `Lines()` is empty for containers such as lists and tables, and panics on inline nodes.
 - Line segments can end in `\r\n`. Trim both characters before rendering.
 - Positions are byte offsets, not runes or columns.
+- `ChildCount()` is wrong after goldmark inserts nodes itself. Walk the siblings instead.
+
+### chroma
+
+- Use only the lexers. Its styles and formatters are not ANSI-16.
+- `lexers.Get` takes about 30 ms for an unknown name, so remember failures.
+- A lexer cannot be stopped inside a regular expression. Bound the input and don't wait for it.
 
 ## Code and tests
 
 - Keep text storage, wrapping, undo, Markdown and file code free of Bubble Tea imports so they can be tested without a terminal.
 - OS-specific code lives only in the platform package, in `_windows.go` and `_unix.go` files.
-- Wrap and highlight only lines near the screen. Typing must stay smooth in a 25 MB file.
+- Wrap and highlight only lines near the screen. Typing must stay smooth in a 10 MB file. Everyday files should keep the whole app under about 50 MB of memory.
 - Cover these cases in tests: empty file, no final newline, CRLF, mixed line endings, BOM, tabs, CJK, joined emoji, one very long line, and widths of 40, 80 and 200 columns.
 - Prefer the standard library. Ask the user before adding a dependency the plan doesn't mention.
