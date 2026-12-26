@@ -13,7 +13,7 @@ import (
 	"rise/internal/term"
 )
 
-func mustRender(t testing.TB, src string, width int, c *Cache) *Document {
+func renderDoc(t testing.TB, src string, width int, c *Cache) *Document {
 	t.Helper()
 	d, err := Render(context.Background(), src, Options{Width: width, Theme: term.NewTheme()}, c)
 	if err != nil {
@@ -22,14 +22,46 @@ func mustRender(t testing.TB, src string, width int, c *Cache) *Document {
 	return d
 }
 
+// flatDoc is a document with every part laid out, as one list of blocks.
+type flatDoc struct {
+	laid
+	doc  *Document
+	main int // blocks[:main] are not footnotes
+}
+
+func (f *flatDoc) lineAt(y int) int { return f.doc.lineAt(f.doc.move(place{}, y)) }
+
+func flat(d *Document) *flatDoc {
+	f := &flatDoc{doc: d}
+	for i := range d.sections {
+		l := d.lay(i)
+		for _, b := range l.blocks {
+			b.top += f.rows
+			b.firstLink += f.links
+			f.blocks = append(f.blocks, b)
+		}
+		f.rows += l.rows
+		f.links += l.links
+		if i < d.main {
+			f.main = len(f.blocks)
+		}
+	}
+	return f
+}
+
+// mustRender renders all of src.
+func mustRender(t testing.TB, src string, width int, c *Cache) *flatDoc {
+	t.Helper()
+	return flat(renderDoc(t, src, width, c))
+}
+
 // dump returns every row as "line: text".
-func dump(d *Document) string {
+func dump(d *flatDoc) string {
 	var out []string
 	for y := range d.rows {
-		i, inner := d.find(y)
 		s := ""
-		if inner < len(d.blocks[i].rows) {
-			s = d.blocks[i].rows[inner].text()
+		if _, r := d.row(y); r != nil {
+			s = r.text()
 		}
 		out = append(out, strings.TrimRight(fmt.Sprintf("%d: %s", d.lineAt(y), s), " "))
 	}
@@ -320,21 +352,19 @@ func TestWideContentIsCentered(t *testing.T) {
 	}
 }
 
+// TestCache checks that only the index is reused: for the same text at any
+// width, and never for another text.
 func TestCache(t *testing.T) {
 	c := NewCache()
 	src := "first\n\nsecond [a]\n\nthird"
-	a := mustRender(t, src, 40, c)
-	b := mustRender(t, "new\n\n"+src, 40, c)
-	for i := range a.blocks {
-		if a.blocks[i].block != b.blocks[i+1].block {
-			t.Errorf("block %d was rendered again", i)
-		}
+	a := renderDoc(t, src, 40, c)
+	if same := renderDoc(t, strings.Clone(src), 5, c); same.ix != a.ix {
+		t.Error("the same text was indexed again")
+	} else if got := flat(same).blocks[1].rows[0].text(); got != "secon" {
+		t.Errorf("the layout has another width: %q", got)
 	}
-	if b.blocks[1].line != 2 {
-		t.Errorf("cached block is at line %d, want 2", b.blocks[1].line)
-	}
-	if other := mustRender(t, src, 41, c); other.blocks[0].block == a.blocks[0].block {
-		t.Error("another width came from the cache")
+	if b := renderDoc(t, "new\n\n"+src, 40, c); b.ix == a.ix {
+		t.Error("another text got the old index")
 	}
 	// A definition elsewhere changes what the same text means.
 	d := mustRender(t, src+"\n\n[a]: /x", 40, c)
@@ -357,31 +387,20 @@ func TestCacheFootnoteNumbers(t *testing.T) {
 	}
 }
 
-func TestCacheIsBounded(t *testing.T) {
-	c := NewCache()
-	c.limit = 5000
-	for i := range 500 {
-		mustRender(t, fmt.Sprintf("paragraph %d", i), 40, c)
-		if c.size > c.limit {
-			t.Fatalf("size %d is over the limit", c.size)
-		}
-	}
-	if n := len(c.now) + len(c.old); n >= 500 || n == 0 {
-		t.Errorf("%d blocks kept", n)
-	}
-}
-
 func TestCacheConcurrent(t *testing.T) {
 	c := NewCache()
-	c.limit = 4000
 	done := make(chan error)
 	for g := range 8 {
 		go func() {
 			var err error
 			for i := range 50 {
-				src := fmt.Sprintf("a %d\n\n[b](/%d)\n\n| x |\n|---|\n| %d |", i%7, i, g)
-				if _, e := Render(context.Background(), src, Options{Width: 40}, c); e != nil {
+				// Half of them share a text, so that they lay out one index.
+				src := fmt.Sprintf("a %d[^1]\n\n[b](/%d) [c]\n\n| x |\n|---|\n| %d |\n\n[c]: d\n\n[^1]: e", i%7, i, g/4)
+				d, e := Render(context.Background(), src, Options{Width: 40}, c)
+				if e != nil {
 					err = e
+				} else if got := flat(d).blocks[1].rows[0].text(); got != fmt.Sprintf("b (/%d) c (d)", i) {
+					err = errors.New("wrong text: " + got)
 				}
 			}
 			done <- err
@@ -395,6 +414,7 @@ func TestCacheConcurrent(t *testing.T) {
 }
 
 func TestCancel(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if d, err := Render(ctx, "a", Options{Width: 40}, nil); d != nil || !errors.Is(err, context.Canceled) {
@@ -467,7 +487,7 @@ func TestDeepNesting(t *testing.T) {
 // the guards in parse.go these take minutes or run out of memory.
 func TestHostileSpeed(t *testing.T) {
 	t.Parallel()
-	running := make(chan bool, 3) // a few at a time, so the times still mean something
+	running := make(chan bool, 8) // a few at a time, so the times still mean something
 	const size = 1 << 20
 	fill := func(s string) string { return strings.Repeat(s, size/len(s)) }
 	wide := strings.Repeat("|a", 2000)

@@ -1,16 +1,17 @@
 // Package preview turns Markdown into styled terminal rows and shows them.
 //
-// Rendering has three stages: parse.go builds the goldmark tree, this file
-// lays each top-level block out as rows that remember their source line, and
-// preview.go draws the visible rows. All text becomes safe to draw in wrap.go
-// (safeText), the only way from the source into a span.
+// Rendering has four stages: index.go cuts the file into parts, parse.go builds
+// the goldmark tree of a part, this file lays its blocks out as rows that
+// remember their source line, and preview.go draws the visible rows. Only parts
+// near the screen go past the first stage; document.go decides which. All text
+// becomes safe to draw in wrap.go (safeText), the only way from the source into
+// a span.
 package preview
 
 import (
 	"bytes"
 	"context"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -21,8 +22,8 @@ import (
 	"rise/internal/term"
 )
 
-// maxTextWidth is where text stops growing and is centered instead. Tables
-// and code may use the full width.
+// maxTextWidth is where text stops growing and is centered instead, unless
+// Options says otherwise. Tables and code may use the full width.
 const maxTextWidth = 100
 
 // The output budget. A few bytes of Markdown can ask for a lot of output, such
@@ -41,8 +42,10 @@ const stopNote = "[Preview stops here: showing the rest would take too much memo
 
 // Options says how to render a document.
 type Options struct {
-	Width int // from Preview.ContentWidth
-	Theme term.Theme
+	Width     int // from Preview.ContentWidth
+	Theme     term.Theme
+	MaxText   int  // widest text column; 0 means 100
+	Highlight bool // color code blocks
 }
 
 type link struct {
@@ -50,28 +53,13 @@ type link struct {
 	row int32 // first row that shows it, relative to the block
 }
 
-// block is one rendered top-level block. It never changes once built, and
-// may be shared by several documents through the cache.
+// block is one rendered top-level block, or some items of a long list.
 type block struct {
 	rows  []row
 	links []link
-	left  int32 // cells before the block, to center it
-
-	cost, peak int // of the output budget, once done and at most
-}
-
-func (b *block) size() int {
-	n := 128
-	for _, r := range b.rows {
-		n += 40
-		for _, s := range r.spans {
-			n += 40 + len(s.text)
-		}
-	}
-	for _, l := range b.links {
-		n += 32 + len(l.url)
-	}
-	return n
+	langs []string // languages of the code blocks to color
+	left  int32    // cells before the block, to center it
+	peak  int      // the most it took of the output budget
 }
 
 // finish drops links that ended up with nothing to show, numbers the rest in
@@ -95,184 +83,6 @@ func (b *block) finish(urls []string) {
 	}
 }
 
-// placed is a block at its position in a document. One blank row separates
-// it from the next.
-type placed struct {
-	*block
-	top       int // first row
-	line      int // source line of the block's relative line 0
-	firstLink int // number of links before this block
-}
-
-// Document is a rendered file. It never changes after Render returns it.
-type Document struct {
-	theme  term.Theme
-	width  int
-	blocks []placed
-	main   int // blocks[:main] are in source order; footnotes follow
-	rows   int
-	links  int
-}
-
-func (d *Document) add(b *block, line int) {
-	if len(b.rows) == 0 {
-		return
-	}
-	if len(d.blocks) > 0 {
-		d.rows++
-	}
-	d.blocks = append(d.blocks, placed{b, d.rows, line, d.links})
-	d.rows += len(b.rows)
-	d.links += len(b.links)
-}
-
-// Render lays out src. It has no side effects besides the cache, which may be
-// nil, and stops soon after ctx ends, returning its error.
-func Render(ctx context.Context, src string, opt Options, cache *Cache) (*Document, error) {
-	return render(ctx, src, opt, cache, false)
-}
-
-func render(ctx context.Context, src string, opt Options, cache *Cache, plain bool) (doc *Document, err error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	defer func() {
-		switch p := recover().(type) {
-		case nil:
-		case canceled:
-			doc, err = nil, p.err
-		default:
-			// A panic in a tea.Cmd would end the program and lose unsaved text.
-			doc, err = nil, fmt.Errorf("preview failed: %v", p)
-		}
-	}()
-
-	r := &layout{ctx: ctx, full: max(opt.Width, 1), plain: plain, limit: budgetBase + budgetPerByte*len(src)}
-	r.width = r.full
-	if !plain {
-		r.width = min(r.full, maxTextWidth)
-	}
-	r.min = max(1, min(16, r.width/2))
-	margin := (r.full - r.width) / 2
-
-	doc = &Document{theme: opt.Theme, width: r.full}
-	start, end := splitFront(src)
-	base := strings.Count(src[:end], "\n")
-	if end > start {
-		b := &block{left: int32(margin)}
-		for i, l := range strings.Split(strings.TrimRight(src[start:end], "\r\n"), "\n") {
-			l = strings.Clone(strings.TrimSuffix(l, "\r"))
-			b.rows = append(b.rows, r.hardWrap(l, r.width, sMuted, int32(i))...)
-		}
-		doc.add(b, 0)
-	}
-
-	body := []byte(src[end:])
-	r.src, r.lines = body, newLineIndex(body)
-	root, pc := parse(ctx, body)
-	refs := refsKey(root, pc)
-	if guardOf(pc).full {
-		cache = nil
-	}
-
-	at := 0 // start of the current block's first line
-	var notes *east.FootnoteList
-	for n := root.FirstChild(); n != nil; n = n.NextSibling() {
-		r.tick()
-		if list, ok := n.(*east.FootnoteList); ok {
-			notes = list
-			continue
-		}
-		if pos := nodeStart(n); pos >= 0 {
-			at = max(at, r.lines.start(pos))
-		}
-		stop := len(body)
-		for next := n.NextSibling(); next != nil; next = next.NextSibling() {
-			if pos := nodeStart(next); pos >= 0 && next.Kind() != east.KindFootnoteList {
-				stop = max(at, r.lines.start(pos))
-				break
-			}
-		}
-		line := r.lines.at(at)
-		var k cacheKey
-		if cache != nil {
-			k = cache.key(r.full, n.Kind().String(), refs, body[at:stop])
-			// A block that no longer fits is laid out again, to be cut short.
-			if b := cache.get(k); b != nil && r.cost+b.peak <= r.limit {
-				r.cost += b.cost
-				doc.add(b, base+line)
-				continue
-			}
-		}
-		b := r.top(n, line, margin)
-		doc.add(b, base+line)
-		if r.stopped() {
-			doc.addNote(ctx, r.width, margin)
-			doc.main = len(doc.blocks)
-			return doc, nil
-		}
-		if cache != nil {
-			cache.put(k, b)
-		}
-	}
-	doc.main = len(doc.blocks)
-
-	if notes != nil {
-		first := true
-		for f := notes.FirstChild(); f != nil; f = f.NextSibling() {
-			line := r.lines.at(max(nodeStart(f), 0))
-			b := r.top(f, line, margin)
-			if first {
-				rule := plainSpan(strings.Repeat("─", min(20, r.width)), sRule)
-				doc.add(&block{rows: []row{{spans: []span{rule}, w: rule.w}}, left: int32(margin)}, base+line)
-				first = false
-			}
-			doc.add(b, base+line)
-			if r.stopped() {
-				doc.addNote(ctx, r.width, margin)
-				break
-			}
-		}
-	}
-	return doc, nil
-}
-
-// addNote tells the reader that the document goes on after this point.
-func (d *Document) addNote(ctx context.Context, width, margin int) {
-	line := 0
-	if len(d.blocks) > 0 {
-		last := d.blocks[len(d.blocks)-1]
-		line = last.line + int(last.rows[len(last.rows)-1].line)
-	}
-	r := &layout{ctx: ctx, limit: budgetBase}
-	d.add(&block{rows: r.wrapRuns([]run{{text: stopNote, sty: sStrong}}, width), left: int32(margin)}, line)
-}
-
-// Plain renders src as text without escape codes or centering, for --print.
-// Lines end in \n except the last. A width of 0 or less means 80.
-func Plain(src string, width int) string {
-	if width <= 0 {
-		width = 80
-	}
-	doc, err := render(context.Background(), src, Options{Width: width}, nil, true)
-	if err != nil {
-		return term.Safe(strings.ReplaceAll(src, "\r\n", "\n"))
-	}
-	var b strings.Builder
-	for i, p := range doc.blocks {
-		if i > 0 {
-			b.WriteString("\n\n")
-		}
-		for j, r := range p.rows {
-			if j > 0 {
-				b.WriteByte('\n')
-			}
-			b.WriteString(strings.TrimRight(r.text(), " "))
-		}
-	}
-	return b.String()
-}
-
 // layout renders blocks. Its rows carry lines relative to base.
 type layout struct {
 	ctx   context.Context
@@ -283,9 +93,13 @@ type layout struct {
 	width int // cells available to text
 	min   int // indentation stops when less than this would remain
 	plain bool
+	color bool // color code blocks
+
+	digits int // width of the numbers of the next list, if known
 
 	base  int      // line where the current top-level block starts
 	links []string // targets in the current top-level block
+	langs []string // see block
 	rule  string   // the last horizontal rule drawn, since many are the same
 
 	// The output budget; see budgetBase.
@@ -361,7 +175,7 @@ func (r *layout) lineOf(n ast.Node, fallback int32) int32 {
 
 // top renders a top-level block and decides where it sits horizontally.
 func (r *layout) top(n ast.Node, line, margin int) *block {
-	r.base, r.links = line, nil
+	r.base, r.links, r.langs = line, nil, nil
 	before := r.cost
 	r.held, r.peak, r.need = 0, before, before
 	b := &block{left: int32(margin)}
@@ -378,8 +192,9 @@ func (r *layout) top(n ast.Node, line, margin int) *block {
 	default:
 		b.rows = r.block(n, r.width, 0)
 	}
+	b.langs = r.langs
 	b.finish(r.links)
-	b.cost, b.peak = r.cost-before, max(r.peak, r.need)-before
+	b.peak = max(r.peak, r.need) - before
 	return b
 }
 
@@ -417,7 +232,7 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 		}
 		r.charge(rowCost + spanCost)
 		s := plainSpan(r.rule, sRule)
-		return []row{{spans: []span{s}, w: s.w, line: line}}
+		return []row{{spans: []span{s}, w: s.w, line: line, num: true}}
 	case *ast.FencedCodeBlock:
 		return r.code(n.Lines(), string(n.Language(r.src)), width, line)
 	case *ast.CodeBlock:
@@ -443,7 +258,7 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 		rows := r.blocks(n, width-2, false, depth+1)
 		r.hung--
 		if len(rows) == 0 {
-			rows = []row{{line: line}}
+			rows = []row{{line: line, num: true}}
 		}
 		return prefix(rows, bar, bar)
 	case *ast.List:
@@ -456,8 +271,8 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 		return r.hang("["+strconv.Itoa(n.Index)+"] ", width, line, func(w int) []row {
 			return r.blocks(n, w, false, depth+1)
 		})
-	case *ast.LinkReferenceDefinition:
-		return nil
+	case *ast.LinkReferenceDefinition, *noteMark, *east.FootnoteList:
+		return nil // definitions show nothing where they are
 	}
 	if c := n.FirstChild(); c != nil && c.Type() == ast.TypeBlock {
 		return r.blocks(n, width, false, depth+1)
@@ -475,7 +290,7 @@ func (r *layout) hang(marker string, width int, line int32, content func(width i
 		rows := content(width - mw)
 		r.hung--
 		if len(rows) == 0 {
-			rows = []row{{line: line}}
+			rows = []row{{line: line, num: true}}
 		}
 		return prefix(rows, []span{m}, []span{spaces(mw)})
 	}
@@ -531,15 +346,29 @@ func lineText(b []byte) string {
 func (r *layout) code(lines *text.Segments, label string, width int, line int32) []row {
 	framed := width-2 >= r.min
 	var out []row
+	id := int32(0)
+	if r.color {
+		if lang := language(label); lang != "" {
+			r.langs = append(r.langs, lang)
+			id = int32(len(r.langs))
+		}
+	}
+	colored := func(rows []row) []row {
+		for i := range rows {
+			rows[i].code = id
+		}
+		return rows
+	}
 	if label != "" || framed {
 		top := label
 		if framed {
 			top = strings.TrimRight("╭─ "+label, " ")
 		}
 		out = r.hardWrap(top, width, sMuted, line)[:1]
+		out[0].num = false
 	}
 	if !framed {
-		return append(out, r.verbatim(lines, width, sCode)...)
+		return append(out, colored(r.verbatim(lines, width, sCode))...)
 	}
 	edge := []span{plainSpan("│ ", sMuted)}
 	more := []span{plainSpan("┊ ", sMuted)}
@@ -552,7 +381,7 @@ func (r *layout) code(lines *text.Segments, label string, width int, line int32)
 		seg := lines.At(i)
 		line = r.lineAt(seg.Start)
 		rows := r.hardWrap(lineText(seg.Value(r.src)), width-2, sCode, line)
-		out = append(out, prefix(rows, edge, more)...)
+		out = append(out, prefix(colored(rows), edge, more)...)
 	}
 	return append(out, row{spans: []span{plainSpan("╰─", sMuted)}, w: 2, line: line})
 }
@@ -577,7 +406,11 @@ func (r *layout) list(n *ast.List, width, depth int) []row {
 	if depth%2 == 1 {
 		bullet = "◦ "
 	}
-	digits := len(strconv.Itoa(n.Start + max(n.ChildCount()-1, 0)))
+	digits := r.digits
+	r.digits = 0
+	if digits == 0 {
+		digits = len(strconv.Itoa(n.Start + max(n.ChildCount()-1, 0)))
+	}
 	num := n.Start
 	var out []row
 	for c := n.FirstChild(); c != nil && !r.stopped(); c = c.NextSibling() {
@@ -838,70 +671,4 @@ func (in *inliner) target(dest []byte, sty style, link int32) {
 	in.str(" (", sty|sMuted, link)
 	in.add(dest, sty|sMuted, link)
 	in.str(")", sty|sMuted, link)
-}
-
-// rowFor returns the best row to put at the top to show a source line: the
-// first row of the nearest line at or before it.
-func (d *Document) rowFor(line int) int {
-	i := sort.Search(d.main, func(i int) bool { return d.blocks[i].line > line }) - 1
-	for j := d.main; j < len(d.blocks); j++ {
-		if l := d.blocks[j].line; l <= line && (i < 0 || l > d.blocks[i].line) {
-			i = j
-		}
-	}
-	if i < 0 {
-		return 0
-	}
-	b := d.blocks[i]
-	best, at := int32(-1), 0
-	for y, r := range b.rows {
-		if int(r.line) <= line-b.line && r.line > best {
-			best, at = r.line, y
-		}
-	}
-	if at+1 < len(b.rows) && len(b.rows[at].spans) == 0 && b.rows[at+1].line == best {
-		at++ // skip the blank row above
-	}
-	return b.top + at
-}
-
-// find returns the block that holds row y, and the row within it. For the
-// blank row after a block, the row is len(rows).
-func (d *Document) find(y int) (i, inner int) {
-	i = sort.Search(len(d.blocks), func(i int) bool { return d.blocks[i].top > y }) - 1
-	if i < 0 {
-		return -1, 0
-	}
-	return i, y - d.blocks[i].top
-}
-
-// lineAt returns the source line of row y. A blank row between blocks belongs
-// to the block below it.
-func (d *Document) lineAt(y int) int {
-	i, inner := d.find(y)
-	if i < 0 {
-		return 0
-	}
-	if inner >= len(d.blocks[i].rows) {
-		if i+1 == len(d.blocks) {
-			inner = len(d.blocks[i].rows) - 1
-		} else {
-			i, inner = i+1, 0
-		}
-	}
-	return d.blocks[i].line + int(d.blocks[i].rows[inner].line)
-}
-
-// sameLine counts the rows from y on that show the same source line.
-func (d *Document) sameLine(y int) int {
-	i, inner := d.find(y)
-	if i < 0 {
-		return 1
-	}
-	rows := d.blocks[i].rows
-	n := 1
-	for inner+n < len(rows) && rows[inner+n].line == rows[inner].line {
-		n++
-	}
-	return n
 }

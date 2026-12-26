@@ -169,7 +169,7 @@ func (r *layout) tableRow(tr tableRow, widths []int) []row {
 			break
 		}
 		r.chargeRow()
-		o := row{line: tr.line}
+		o := row{line: tr.line, num: y == 0}
 		add := func(s span) {
 			if s.w > 0 {
 				r.charge(spanCost)

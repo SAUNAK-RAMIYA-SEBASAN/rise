@@ -8,7 +8,7 @@ import (
 
 // style is a set of meanings; the widget turns it into a lipgloss style when
 // a row is drawn.
-type style uint16
+type style uint32
 
 const (
 	sStrong style = 1 << iota
@@ -24,6 +24,14 @@ const (
 	sAccent
 	sMuted
 	sVerbatim // spaces are kept as written
+
+	// Parts of source code; see highlight.go.
+	sKeyword
+	sString
+	sComment
+	sNumber
+	sFunction
+	sType
 )
 
 // span is a piece of a row with one style. text is always safe to draw.
@@ -34,11 +42,16 @@ type span struct {
 	sty  style
 }
 
-// row is one screen line. line is the source line, relative to the block.
+// row is one screen line. line is the source line, relative to the block. num
+// is set where that line starts: not on rows that continue a paragraph, a
+// table row or a line of code, and not on decoration.
 type row struct {
 	spans []span
 	w     int32
 	line  int32
+	code  int32 // for code to color, index into block.langs plus one
+	num   bool
+	cont  bool // continues the source line of the row above; set by hardWrap
 }
 
 func (r row) text() string {
@@ -130,6 +143,7 @@ func (r *layout) wrapRuns(runs []run, width int) []row {
 	start := 0
 	for i, end := range w.ends {
 		w.rows[i].spans = w.all[start:end:end]
+		w.rows[i].num = i == 0
 		start = end
 	}
 	return w.rows
@@ -296,7 +310,7 @@ func (r *layout) hardWrap(raw string, width int, sty style, line int32) []row {
 	emit := func(a, b, w int) {
 		r.tick()
 		r.chargeRow()
-		o := row{line: line, w: int32(w)}
+		o := row{line: line, w: int32(w), num: len(rows) == 0, cont: len(rows) > 0}
 		if b > a {
 			r.charge(spanCost)
 			o.spans = []span{{text: s[a:b], w: int32(w), sty: sty}}

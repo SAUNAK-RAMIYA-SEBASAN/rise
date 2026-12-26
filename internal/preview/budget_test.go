@@ -31,7 +31,7 @@ func peakHeap(f func()) int {
 	return int(<-peak >> 20)
 }
 
-func lastText(d *Document) string {
+func lastText(d *flatDoc) string {
 	var s []string
 	for _, r := range d.blocks[len(d.blocks)-1].rows {
 		s = append(s, r.text())
@@ -44,6 +44,9 @@ func TestOutputBudget(t *testing.T) {
 	const size = 256 << 10
 	fill := func(s string, n int) string { return strings.Repeat(s, n/len(s)) }
 	target := "[a]: " + fill("u", size/2) + "\n\n"
+	// Two at a time, but no other test meanwhile: a peak then counts both, which
+	// can only make the check stricter.
+	running := make(chan bool, 2)
 	for name, src := range map[string]string{
 		"long target":              target + fill("[a]\n\n", size/2),
 		"long target, one block":   target + fill("[a] ", size/2),
@@ -55,12 +58,15 @@ func TestOutputBudget(t *testing.T) {
 		"long target in footnotes": target + "x[^n]\n\n[^n]: " + fill("[a] ", size/2),
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			running <- true
+			defer func() { <-running }()
 			widths := []int{78}
 			if name == "long target" || name == "long header" {
 				widths = append(widths, 1)
 			}
 			for _, width := range widths {
-				var d *Document
+				var d *flatDoc
 				peak := peakHeap(func() { d = mustRender(t, src, width, nil) })
 				t.Logf("width %d: peak %d MB, %d rows", width, peak, d.rows)
 				if peak > 500 {
@@ -78,7 +84,7 @@ func TestOutputBudget(t *testing.T) {
 						t.Fatalf("row %d goes back from line %d to %d", y, d.lineAt(y-1), d.lineAt(y))
 					}
 				}
-				d.rowFor(1 << 30)
+				d.doc.placeFor(1 << 30)
 			}
 		})
 	}
@@ -86,6 +92,7 @@ func TestOutputBudget(t *testing.T) {
 
 // TestBudgetWithCache checks that the cache does not change where a preview stops.
 func TestBudgetWithCache(t *testing.T) {
+	t.Parallel()
 	src := "[a]: " + strings.Repeat("u", 64<<10) + "\n\n" + strings.Repeat("[a] 1\n\n[a] 2\n\n", 2000)
 	c := NewCache()
 	mustRender(t, "[a]: "+strings.Repeat("u", 64<<10)+"\n\n[a] 1\n\n[a] 2", 78, c)
@@ -130,7 +137,7 @@ func TestBudgetIsGenerous(t *testing.T) {
 		"math":                  "$x$ ",
 		"definitions":           "a\n: b\n\n",
 	} {
-		src := strings.Repeat(part, max(1, 40<<10/len(part)))
+		src := strings.Repeat(part, max(1, rounds(10, 40)<<10/len(part)))
 		for _, width := range []int{10, 20, 78, 200} {
 			d := mustRender(t, src, width, nil)
 			most := 0
@@ -174,7 +181,7 @@ func TestDenseTable(t *testing.T) {
 	row := "|" + strings.Repeat("a|", 31) + "\n"
 	head := row + strings.Repeat("|-", 31) + "\n"
 	src := head + strings.Repeat(row, 2<<20/len(row)) + "\nend"
-	var d *Document
+	var d *flatDoc
 	peak := peakHeap(func() { d = mustRender(t, src, 78, nil) })
 	t.Logf("peak %d MB, %d rows", peak, d.rows)
 	if peak > 400 {
@@ -228,9 +235,10 @@ func TestLargeTables(t *testing.T) {
 	}
 }
 
-// TestCacheAfterLimit reaches a limit for the whole document. The blocks after
-// it look different there, so they must not come back in another document.
-func TestCacheAfterLimit(t *testing.T) {
+// TestAfterLimit has a block that reaches a limit. What follows in other parts
+// of the file must look as it does alone, and past the limit for footnotes,
+// a definition must still be there as text.
+func TestAfterLimit(t *testing.T) {
 	t.Parallel()
 	deep := ""
 	for i := range 60 {
@@ -245,21 +253,17 @@ func TestCacheAfterLimit(t *testing.T) {
 	for name, tt := range map[string]struct{ before, after string }{
 		"nesting":   {deep + strings.Repeat(strings.Repeat(" ", 120)+"w\n\n", 40000), list},
 		"cells":     {strings.Repeat("|a", 500) + "\n" + strings.Repeat("|-", 500) + "\n" + strings.Repeat("|a\n", fewCells/500), table},
-		"footnotes": {notes, "[^z]: y"},
+		"footnotes": {notes, "[^z]: y z"},
 	} {
-		c := NewCache()
-		want := dump(mustRender(t, tt.after, 60, nil))
-		over := mustRender(t, tt.before+"\n# x\n\n"+tt.after, 60, c)
-		var last string
-		for _, b := range over.blocks[:over.main] {
-			last = b.rows[len(b.rows)-1].text()
+		want := tt.after
+		if name != "footnotes" {
+			want = Plain(tt.after, 60)
 		}
-		if strings.HasSuffix(want, last) && name != "footnotes" {
-			t.Errorf("%s: the limit was not reached", name)
+		over := mustRender(t, tt.before+"\n# x\n\n"+strings.Repeat("filler ", partTarget/7+2)+"\n\n"+tt.after, 60, nil)
+		var got []string
+		for _, r := range over.blocks[over.main-1].rows {
+			got = append(got, r.text())
 		}
-		if len(c.now)+len(c.old) > 0 {
-			t.Errorf("%s: the cache was used", name)
-		}
-		check(t, dump(mustRender(t, tt.after, 60, c)), want)
+		check(t, strings.Join(got, "\n"), want)
 	}
 }

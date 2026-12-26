@@ -16,8 +16,15 @@ func newView(t testing.TB, src string, width, height int) *Preview {
 	t.Helper()
 	p := New(term.NewTheme())
 	p.SetSize(width, height)
-	p.SetDocument(mustRender(t, src, p.ContentWidth(), nil))
+	p.SetDocument(renderDoc(t, src, p.ContentWidth(), nil))
 	return p
+}
+
+// topRow returns the first visible row, counted from the start of the document.
+func topRow(p *Preview) int {
+	flat(p.doc) // makes all counts exact
+	above, _ := p.doc.extent(p.top)
+	return above
 }
 
 func press(p *Preview, keys ...string) tea.Cmd {
@@ -29,7 +36,19 @@ func press(p *Preview, keys ...string) tea.Cmd {
 	}
 	var cmd tea.Cmd
 	for _, k := range keys {
-		cmd = p.Update(codes[k])
+		cmd = finish(p, p.Update(codes[k]))
+	}
+	return cmd
+}
+
+// finish delivers SeekMsg like the app does, until a search is over.
+func finish(p *Preview, cmd tea.Cmd) tea.Cmd {
+	for cmd != nil {
+		msg, ok := cmd().(SeekMsg)
+		if !ok {
+			break
+		}
+		cmd = p.Update(msg)
 	}
 	return cmd
 }
@@ -65,6 +84,7 @@ const mixed = "# Títle 中文\n\nSome *text* with [a link](http://x.y) and 👩
 	"- one\n- two\n\n> quote\n\n| a | b |\n|---|---|\n| c | d |\n\n```go\n\tcode()\n```\n"
 
 func TestViewSize(t *testing.T) {
+	t.Parallel()
 	sources := map[string]string{
 		"empty": "", "mixed": mixed, "hostile": hostile, "wide": "中", "long": strings.Repeat("x", 1<<20),
 	}
@@ -115,7 +135,7 @@ func TestNothingRawReachesTheView(t *testing.T) {
 	p := newView(t, hostile, 60, 400)
 	for _, width := range []int{60, 7, 2} {
 		p.SetSize(width, 400)
-		p.SetDocument(mustRender(t, hostile, p.ContentWidth(), nil))
+		p.SetDocument(renderDoc(t, hostile, p.ContentWidth(), nil))
 		for {
 			// Only our own styling may remain: SGR sequences and newlines.
 			rest := p.View()
@@ -174,17 +194,17 @@ func TestScrolling(t *testing.T) {
 	}{
 		{"up", 0}, {"down", 1}, {"pgdown", 10}, {"space", 19}, {"pgup", 10}, {"end", 89}, {"down", 89}, {"home", 0},
 	} {
-		if press(p, step.key); p.top != step.top {
-			t.Errorf("%s: top = %d, want %d", step.key, p.top, step.top)
+		if press(p, step.key); topRow(p) != step.top {
+			t.Errorf("%s: top = %d, want %d", step.key, topRow(p), step.top)
 		}
 	}
 	p.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
-	if p.top != 3 {
-		t.Errorf("wheel: top = %d", p.top)
+	if topRow(p) != 3 {
+		t.Errorf("wheel: top = %d", topRow(p))
 	}
 	p.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
-	if p.top != 0 {
-		t.Errorf("wheel: top = %d", p.top)
+	if topRow(p) != 0 {
+		t.Errorf("wheel: top = %d", topRow(p))
 	}
 }
 
@@ -199,8 +219,8 @@ func TestScrollToLine(t *testing.T) {
 	}
 	// The place asked for survives a document that was too short for it.
 	p.ScrollToLine(60)
-	p.SetDocument(mustRender(t, "a", p.ContentWidth(), nil))
-	p.SetDocument(mustRender(t, numbered(50), p.ContentWidth(), nil))
+	p.SetDocument(renderDoc(t, "a", p.ContentWidth(), nil))
+	p.SetDocument(renderDoc(t, numbered(50), p.ContentWidth(), nil))
 	if p.TopLine() != 60 {
 		t.Errorf("TopLine = %d, want 60", p.TopLine())
 	}
@@ -208,7 +228,7 @@ func TestScrollToLine(t *testing.T) {
 	q := New(term.NewTheme())
 	q.SetSize(40, 10)
 	q.ScrollToLine(30)
-	q.SetDocument(mustRender(t, numbered(50), q.ContentWidth(), nil))
+	q.SetDocument(renderDoc(t, numbered(50), q.ContentWidth(), nil))
 	if q.TopLine() != 30 {
 		t.Errorf("TopLine = %d, want 30", q.TopLine())
 	}
@@ -222,25 +242,25 @@ func TestSetDocumentKeepsPlace(t *testing.T) {
 	if p.TopLine() != 40 {
 		t.Fatalf("TopLine = %d, want 40", p.TopLine())
 	}
-	top := p.top
-	p.SetDocument(mustRender(t, src, p.ContentWidth(), nil))
-	if p.top != top {
-		t.Errorf("same document moved from row %d to %d", top, p.top)
+	top := topRow(p)
+	p.SetDocument(renderDoc(t, src, p.ContentWidth(), nil))
+	if topRow(p) != top {
+		t.Errorf("same document moved from row %d to %d", top, topRow(p))
 	}
 	for _, w := range []int{100, 25, 60} {
 		p.SetSize(w, 8)
-		p.SetDocument(mustRender(t, src, p.ContentWidth(), nil))
+		p.SetDocument(renderDoc(t, src, p.ContentWidth(), nil))
 		if p.TopLine() != 40 {
 			t.Errorf("width %d: TopLine = %d, want 40", w, p.TopLine())
 		}
 	}
-	if p.top < top-3 || p.top > top+3 {
-		t.Errorf("resizing back moved from row %d to %d", top, p.top)
+	if now := topRow(p); now < top-3 || now > top+3 {
+		t.Errorf("resizing back moved from row %d to %d", top, now)
 	}
 	press(p, "end")
 	for _, w := range []int{30, 200, 2, 1, 0, 60} {
 		p.SetSize(w, 8)
-		p.SetDocument(mustRender(t, src, p.ContentWidth(), nil))
+		p.SetDocument(renderDoc(t, src, p.ContentWidth(), nil))
 		checkSize(t, p, w, 8)
 	}
 }
@@ -266,11 +286,11 @@ func TestLinkKeys(t *testing.T) {
 	if got := opened(press(p, "tab", "enter")); got != "/1" {
 		t.Errorf("tab starts at %q, want /1", got)
 	}
-	p.SetDocument(mustRender(t, src, p.ContentWidth(), nil))
+	p.SetDocument(renderDoc(t, src, p.ContentWidth(), nil))
 	if got := opened(press(p, "enter")); got != "/1" {
 		t.Errorf("focus lost after a new document: %q", got)
 	}
-	p.SetDocument(mustRender(t, "[z](/9)", p.ContentWidth(), nil))
+	p.SetDocument(renderDoc(t, "[z](/9)", p.ContentWidth(), nil))
 	if press(p, "enter") != nil {
 		t.Error("focus moved to an unrelated link")
 	}
@@ -307,19 +327,31 @@ func TestLinkClick(t *testing.T) {
 	}
 }
 
-// TestSnapshots shows whole screens at the three widths the plan names.
+// screen returns the view without styles and trailing spaces.
+func screen(p *Preview) string {
+	var out []string
+	for _, l := range strings.Split(ansi.Strip(p.View()), "\n") {
+		out = append(out, strings.TrimRight(l, " "))
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestSnapshots shows whole screens at the three widths the plan names,
+// without line numbers. TestLineNumbers has them.
 func TestSnapshots(t *testing.T) {
+	newView := func(t testing.TB, src string, width, height int) *Preview {
+		p := New(term.NewTheme())
+		p.SetLineNumbers(false)
+		p.SetSize(width, height)
+		p.SetDocument(renderDoc(t, src, p.ContentWidth(), nil))
+		return p
+	}
 	src := "# Title\n\nSome text that wraps on a narrow screen, with a [link](http://x.y).\n\n- [x] done\n- [ ] open"
 	for width, want := range map[int]string{
 		40: " Title\n ═════\n\n Some text that wraps on a narrow\n screen, with a link (http://x.y).\n\n [x] done\n [ ] open",
 		80: " Title\n ═════\n\n Some text that wraps on a narrow screen, with a link (http://x.y).\n\n [x] done\n [ ] open\n", // 7 rows in a view of 8
 	} {
-		p := newView(t, src, width, 8)
-		var got []string
-		for _, l := range strings.Split(ansi.Strip(p.View()), "\n") {
-			got = append(got, strings.TrimRight(l, " "))
-		}
-		check(t, strings.Join(got, "\n"), want)
+		check(t, screen(newView(t, src, width, 8)), want)
 	}
 	first := strings.Split(ansi.Strip(newView(t, src, 200, 8).View()), "\n")[0]
 	if i := strings.Index(first, "Title"); i != 49 {
@@ -333,38 +365,61 @@ func sample(size int) string {
 	return strings.Repeat(part, size/len(part)+1)[:size]
 }
 
-// The sample repeats one text, so with a cache nearly every block is a hit.
-// Without one, every block is laid out, as when a real file is first opened.
-func BenchmarkRender25MB(b *testing.B) {
-	src := sample(25 << 20)
-	for _, cached := range []bool{false, true} {
-		b.Run(fmt.Sprintf("cached=%v", cached), func(b *testing.B) {
+// everyday makes text of all kinds in which no paragraph repeats.
+func everyday(size int) string {
+	var b strings.Builder
+	for i := 0; b.Len() < size; i++ {
+		fmt.Fprintf(&b, "## Part %d\n\nSome *text* %d with [a link](http://x.y/%d) and `code %d`.\n"+
+			"Enough words follow to wrap over more than one row, as they do in real files,\nand **bold** ones too.\n\n"+
+			"- one %d\n- two\n  - three\n\n> quote %d\n\n| a | b |\n|---|---|\n| %d | d |\n\n```go\nfunc f%d() int { return %d }\n```\n\n",
+			i, i, i, i, i, i, i, i, i)
+	}
+	return b.String()[:size]
+}
+
+func denseList(size int) string { return strings.Repeat("- item\n", size/7) }
+
+// BenchmarkRender has the files the contract names. None of them uses a cache.
+func BenchmarkRender(b *testing.B) {
+	for _, tt := range []struct{ name, src string }{
+		{"ordinary100KB", everyday(100 << 10)}, {"ordinary10MB", everyday(10 << 20)}, {"dense10MB", denseList(10 << 20)},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				var c *Cache
-				if cached {
-					c = NewCache()
-				}
-				d := mustRender(b, src, 80, c)
+				p := New(term.NewTheme())
+				p.SetSize(80, 50)
+				var before, m runtime.MemStats
 				b.StopTimer()
-				var m runtime.MemStats
+				runtime.GC()
+				runtime.ReadMemStats(&before)
+				b.StartTimer()
+				peak := peakHeap(func() { p.SetDocument(renderDoc(b, tt.src, p.ContentWidth(), nil)) })
+				p.View()
+				b.StopTimer()
 				runtime.GC()
 				runtime.ReadMemStats(&m)
-				b.ReportMetric(float64(m.HeapAlloc)/(1<<20), "MB-kept")
-				runtime.KeepAlive(d)
+				b.ReportMetric(float64(peak), "MB-peak")
+				b.ReportMetric(float64(m.HeapAlloc-before.HeapAlloc)/(1<<20), "MB-kept")
+				runtime.KeepAlive(p)
 				b.StartTimer()
 			}
 		})
 	}
 }
 
-func BenchmarkView25MB(b *testing.B) {
+// BenchmarkView10MB scrolls through parts that were not laid out before.
+func BenchmarkView10MB(b *testing.B) {
 	p := New(term.NewTheme())
 	p.SetSize(80, 50)
-	p.SetDocument(mustRender(b, sample(25<<20), p.ContentWidth(), nil))
-	p.scrollTo(p.doc.rows / 2)
-	for b.Loop() {
-		press(p, "down")
-		p.View()
+	p.SetDocument(renderDoc(b, everyday(10<<20), p.ContentWidth(), nil))
+	for _, key := range []string{"down", "pgdown", "tab"} {
+		b.Run(key, func(b *testing.B) {
+			p.ScrollToLine(100000)
+			for b.Loop() {
+				press(p, key)
+				p.View()
+			}
+		})
 	}
 }

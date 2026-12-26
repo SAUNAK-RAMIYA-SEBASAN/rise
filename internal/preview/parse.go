@@ -3,8 +3,6 @@ package preview
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"sort"
 	"sync"
 	"unicode"
 	"unicode/utf8"
@@ -39,7 +37,8 @@ const (
 // which has no way to stop early. Render recovers it.
 type canceled struct{ err error }
 
-// guard is the per-parse state shared by the wrappers below.
+// guard is the state shared by the wrappers below. It counts for one parse, or
+// for all the parts that Render lays out.
 type guard struct {
 	ctx         context.Context
 	calls       int
@@ -51,20 +50,24 @@ type guard struct {
 	maxCells    int
 	badTargets  int // bytes read for link targets that never end
 	noMathUntil int // no closing "$$" line exists before this offset
-	notes       map[string]*east.Footnote
 	deepSteps   int
 
-	// full is set once a limit for the whole document was reached. From then
-	// on a block can look different than it would in another document, so
-	// nothing from this parse may go through the cache.
-	full bool
+	noteList ast.Node // the footnote definitions
+	root     ast.Node // set together with noteList
+
+	rec *recorder // set in the index pass, which only wants to know the blocks
+
+	// Set when one part is parsed; see index.parse.
+	ix        *index
+	base      int  // where the part starts
+	numbering bool // only find out which footnotes are used; see noteLink
 }
 
 // newGuard allows more table cells in larger files, since a table of a few
 // megabytes can be ordinary. A cell takes up to 1 KB in goldmark's tree and
 // our layout, so there is an upper limit too.
 func newGuard(ctx context.Context, size int) *guard {
-	return &guard{ctx: ctx, notes: map[string]*east.Footnote{}, maxCells: min(max(fewCells, size/5), maxCells)}
+	return &guard{ctx: ctx, maxCells: min(max(fewCells, size/5), maxCells)}
 }
 
 var guardKey = parser.NewContextKey()
@@ -87,7 +90,8 @@ func guardOf(pc parser.Context) *guard { return pc.Get(guardKey).(*guard) }
 // guardReader lets the block phase of the parser be canceled.
 type guardReader struct {
 	text.Reader
-	g *guard
+	g  *guard
+	pc parser.Context
 }
 
 func (r *guardReader) PeekLine() ([]byte, text.Segment) {
@@ -102,6 +106,38 @@ func (r *guardReader) IsBlankLine() bool {
 	}
 	line, _ := r.Reader.PeekLine()
 	return util.IsBlank(line)
+}
+
+// AdvanceLine and SkipBlankLines are where the index pass drops old nodes: the
+// blocks that a line ended are closed by then. They also see the end of the
+// block phase.
+func (r *guardReader) AdvanceLine() {
+	r.Reader.AdvanceLine()
+	if r.g.rec != nil {
+		r.g.rec.step()
+		r.g.rec.skipItems(r.Reader)
+	}
+	r.atEnd()
+}
+
+func (r *guardReader) SkipBlankLines() (text.Segment, int, bool) {
+	seg, n, ok := r.Reader.SkipBlankLines()
+	if !ok {
+		r.atEnd()
+	}
+	return seg, n, ok
+}
+
+func (r *guardReader) atEnd() {
+	if len(r.pc.OpenedBlocks()) > 0 {
+		return
+	}
+	if line, _ := r.Reader.PeekLine(); line == nil {
+		if r.g.rec != nil {
+			r.g.rec.prune(0)
+		}
+		r.g.attachNotes()
+	}
 }
 
 // inlineGuard never matches. It cancels the inline phase and resets the
@@ -159,7 +195,6 @@ func (l links) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.
 	line, _ := block.PeekLine()
 	target := bytes.HasPrefix(line, []byte("]("))
 	if target && g.badTargets > maxBadTargets {
-		g.full = true
 		return nil
 	}
 	n := l.InlineParser.Parse(parent, quickReader{block}, pc)
@@ -213,7 +248,6 @@ func (n nested) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Nod
 		return nil, parser.NoChildren
 	}
 	if open > keepBlocks && g.deepSteps > maxDeepSteps {
-		g.full = true
 		return nil, parser.NoChildren
 	}
 	return n.BlockParser.Open(parent, r, pc)
@@ -232,7 +266,6 @@ func (n nested) Continue(node ast.Node, r text.Reader, pc parser.Context) parser
 			i++
 		}
 		if i == keepBlocks {
-			g.full = true
 			return parser.Close
 		}
 	}
@@ -243,8 +276,16 @@ type footnoteBlocks struct{ parser.BlockParser }
 
 func (f footnoteBlocks) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
 	g := guardOf(pc)
+	_, seg := r.Position()
+	if g.rec == nil {
+		// The same definitions as in the index pass, in whatever part they are.
+		if g.base+seg.Start >= g.ix.noteLimit {
+			return nil, parser.NoChildren
+		}
+		return f.BlockParser.Open(parent, r, pc)
+	}
 	if g.footnotes >= maxFootnotes {
-		g.full = true
+		g.rec.noteLimit = min(g.rec.noteLimit, seg.Start)
 		return nil, parser.NoChildren
 	}
 	n, state := f.BlockParser.Open(parent, r, pc)
@@ -255,12 +296,85 @@ func (f footnoteBlocks) Open(parent ast.Node, r text.Reader, pc parser.Context) 
 }
 
 func (f footnoteBlocks) Close(n ast.Node, r text.Reader, pc parser.Context) {
-	f.BlockParser.Close(n, r, pc)
-	note := n.(*east.Footnote)
 	g := guardOf(pc)
-	if _, ok := g.notes[string(note.Ref)]; !ok {
-		g.notes[string(note.Ref)] = note // the first of several wins
+	parent := n.Parent()
+	if parent.Kind() == ast.KindDocument {
+		mark := &noteMark{}
+		mark.SetPos(n.Pos())
+		parent.InsertBefore(parent, n, mark)
 	}
+	if g.noteList == nil {
+		for g.root = parent; g.root.Parent() != nil; {
+			g.root = g.root.Parent()
+		}
+	}
+	f.BlockParser.Close(n, r, pc)
+	// Goldmark puts the list of all notes where the first one was. There it
+	// would change what is around it, so it waits for the end of the text.
+	g.noteList = n.Parent()
+	if p := g.noteList.Parent(); p != nil {
+		p.RemoveChild(p, g.noteList)
+	}
+	if g.rec != nil {
+		g.rec.noteClosed(n.(*east.Footnote))
+	}
+}
+
+// attachNotes puts the footnotes back once all blocks are closed, so that the
+// text in them is parsed too.
+func (g *guard) attachNotes() {
+	if g.rec == nil && g.noteList != nil && g.noteList.Parent() == nil {
+		g.root.AppendChild(g.root, g.noteList)
+	}
+}
+
+// noteMark stays where a footnote definition was, since goldmark moves them
+// all to one list.
+type noteMark struct{ ast.BaseBlock }
+
+var kindNoteMark = ast.NewNodeKind("NoteMark")
+
+func (*noteMark) Kind() ast.NodeKind           { return kindNoteMark }
+func (*noteMark) IsRaw() bool                  { return true }
+func (n *noteMark) Dump(src []byte, level int) { ast.DumpHelper(n, src, level, nil, nil) }
+
+// listItems, descriptions, headings and codeLines tell the index pass what it needs from a
+// block, and keep the block from taking memory.
+type listItems struct{ parser.BlockParser }
+
+func (l listItems) Close(n ast.Node, r text.Reader, pc parser.Context) {
+	l.BlockParser.Close(n, r, pc)
+	if g := guardOf(pc); g.rec != nil {
+		g.rec.itemClosed(n)
+	}
+}
+
+type descriptions struct{ parser.BlockParser }
+
+func (d descriptions) Close(n ast.Node, r text.Reader, pc parser.Context) {
+	d.BlockParser.Close(n, r, pc)
+	if g := guardOf(pc); g.rec != nil {
+		g.rec.definitionClosed(n)
+	}
+}
+
+type headings struct{ parser.BlockParser }
+
+func (h headings) Close(n ast.Node, r text.Reader, pc parser.Context) {
+	h.BlockParser.Close(n, r, pc)
+	if g := guardOf(pc); g.rec != nil && n.Parent() != nil {
+		g.rec.headingClosed(n.(*ast.Heading))
+	}
+}
+
+type codeLines struct{ parser.BlockParser }
+
+func (c codeLines) Continue(n ast.Node, r text.Reader, pc parser.Context) parser.State {
+	state := c.BlockParser.Continue(n, r, pc)
+	if guardOf(pc).rec != nil && n.Lines().Len() >= keepLines {
+		n.Lines().Clear()
+	}
+	return state
 }
 
 // footnoteLinks handles [^x]. Goldmark's own parser goes through all
@@ -289,20 +403,22 @@ func (footnoteLinks) Parse(parent ast.Node, block text.Reader, pc parser.Context
 	if end >= len(line) || line[end] != ']' {
 		return nil
 	}
-	note := guardOf(pc).notes[string(line[open:end])]
-	if note == nil {
+	g := guardOf(pc)
+	i, ok := g.ix.noteOf[string(line[open:end])]
+	if !ok {
 		return nil
 	}
-	if note.Index < 0 {
-		list := note.Parent().(*east.FootnoteList)
-		list.Count++
-		note.Index = list.Count
+	number := g.ix.notes[i].number
+	if g.numbering {
+		g.ix.noteLink(i, parent, g.base)
+	} else if number == 0 {
+		return nil // no link was here when the notes were numbered
 	}
 	if line[0] == '!' {
 		parent.AppendChild(parent, ast.NewTextSegment(text.NewSegment(seg.Start, seg.Start+1)))
 	}
 	block.Advance(end + 1)
-	return east.NewFootnoteLink(note.Index)
+	return east.NewFootnoteLink(int(number))
 }
 
 // references hands long paragraphs to goldmark's link definition parser in
@@ -313,6 +429,13 @@ type references struct{ parser.ParagraphTransformer }
 func (t references) Transform(p *ast.Paragraph, r text.Reader, pc parser.Context) {
 	lines := p.Lines()
 	total := lines.Len()
+	if total == 0 {
+		return
+	}
+	first := lines.At(0)
+	if !bytes.HasPrefix(util.TrimLeftSpace(first.Value(r.Source())), []byte("[")) {
+		return
+	}
 	if total <= maxRefLines {
 		t.ParagraphTransformer.Transform(p, r, pc)
 		return
@@ -358,33 +481,38 @@ type tables struct{ parser.ParagraphTransformer }
 
 func (t tables) Transform(p *ast.Paragraph, r text.Reader, pc parser.Context) {
 	lines, g := p.Lines(), guardOf(pc)
-	first, cols := 0, 0 // the line under the header, and the most columns
-	for i := range lines.Len() {
+	// The line under the header, the last line that looks like it, and the
+	// most columns.
+	first, final, cols := 0, 0, 0
+	for i := 1; i < lines.Len(); i++ {
 		seg := lines.At(i)
-		if i == 0 || seg.Len() <= cols {
-			continue
-		}
 		v := seg.Value(r.Source())
 		if len(bytes.Trim(v, "|-: \t\r\n\v\f")) == 0 {
-			v = bytes.TrimSpace(v)
-			v = bytes.TrimSuffix(bytes.TrimPrefix(v, []byte("|")), []byte("|"))
-			cols = max(cols, bytes.Count(v, []byte("|"))+1)
+			final = i
 			if first == 0 {
 				first = i
 			}
+			if len(v) > cols {
+				v = bytes.TrimSpace(v)
+				v = bytes.TrimSuffix(bytes.TrimPrefix(v, []byte("|")), []byte("|"))
+				cols = max(cols, bytes.Count(v, []byte("|"))+1)
+			}
 		}
 	}
-	if cols > g.maxCells {
-		g.full = true
+	if first == 0 || cols > g.maxCells {
 		return
 	}
-	stop := lines.Len()
-	fits := 0 // rows, header included
-	if first > 0 {
-		fits = (g.maxCells - g.cells) / cols
-		stop = min(stop, first+max(fits, 1))
-	}
+	fits := (g.maxCells - g.cells) / cols // rows, header included
+	stop := min(lines.Len(), first+max(fits, 1))
 	all := lines.Sliced(0, lines.Len())
+	if g.rec != nil {
+		// Whether it is a table is all that matters now, so leave out the rows
+		// that cannot change that.
+		stop = min(stop, final+1)
+		if (len(all)-first)*cols > heavyCells {
+			g.rec.tables = append(g.rec.tables, int32(all[0].Start))
+		}
+	}
 	if stop < len(all) {
 		p.SetLines(segments(all[:stop]))
 	}
@@ -401,6 +529,9 @@ func (t tables) Transform(p *ast.Paragraph, r text.Reader, pc parser.Context) {
 		}
 		return
 	}
+	if g.rec != nil {
+		return
+	}
 	if fits > 0 {
 		g.cells += table.ChildCount() * len(table.Alignments)
 		if stop == len(all) {
@@ -412,7 +543,6 @@ func (t tables) Transform(p *ast.Paragraph, r text.Reader, pc parser.Context) {
 			stop = p.Lines().Len() // text above the table
 		}
 	}
-	g.full = true
 	rest := &sourceBlock{}
 	rest.SetLines(segments(all[stop:]))
 	rest.SetPos(all[stop].Start)
@@ -689,7 +819,39 @@ func within(around []ast.Node, line []byte) ([]byte, bool) {
 	return line, true
 }
 
-// markdown is the parser. It is safe for concurrent use.
+func blockParsers() parser.Option {
+	p := util.Prioritized
+	return parser.WithBlockParsers(
+		p(headings{parser.NewSetextHeadingParser()}, 100),
+		p(nested{extension.NewDefinitionListParser()}, 101),
+		p(descriptions{extension.NewDefinitionDescriptionParser()}, 102),
+		p(parser.NewThematicBreakParser(), 200),
+		p(nested{parser.NewListParser()}, 300),
+		p(listItems{parser.NewListItemParser()}, 400),
+		p(codeLines{parser.NewCodeBlockParser()}, 500),
+		p(headings{parser.NewATXHeadingParser()}, 600),
+		p(codeLines{parser.NewFencedCodeBlockParser()}, 700),
+		p(mathBlocks{}, 750),
+		p(nested{parser.NewBlockquoteParser()}, 800),
+		p(parser.NewHTMLBlockParser(), 900),
+		p(nested{footnoteBlocks{extension.NewFootnoteBlockParser()}}, 999),
+		p(parser.NewParagraphParser(), 1000),
+	)
+}
+
+func paragraphTransformers() parser.Option {
+	return parser.WithParagraphTransformers(
+		util.Prioritized(references{parser.LinkReferenceParagraphTransformer}, 100),
+		util.Prioritized(tables{extension.NewTableParagraphTransformer()}, 200),
+	)
+}
+
+// indexParser finds the blocks, but does not look inside their text.
+var indexParser = sync.OnceValue(func() parser.Parser {
+	return parser.NewParser(blockParsers(), paragraphTransformers())
+})
+
+// markdown is the full parser. Like indexParser, it is safe for concurrent use.
 var markdown = sync.OnceValue(func() parser.Parser {
 	p := util.Prioritized
 	quotes := extension.WithTypographicSubstitutions(map[extension.TypographicPunctuation][]byte{
@@ -707,22 +869,7 @@ var markdown = sync.OnceValue(func() parser.Parser {
 	always := func(*guard) bool { return true }
 	ignore := func(*guard, bool) {}
 	return parser.NewParser(
-		parser.WithBlockParsers(
-			p(parser.NewSetextHeadingParser(), 100),
-			p(nested{extension.NewDefinitionListParser()}, 101),
-			p(extension.NewDefinitionDescriptionParser(), 102),
-			p(parser.NewThematicBreakParser(), 200),
-			p(nested{parser.NewListParser()}, 300),
-			p(parser.NewListItemParser(), 400),
-			p(parser.NewCodeBlockParser(), 500),
-			p(parser.NewATXHeadingParser(), 600),
-			p(parser.NewFencedCodeBlockParser(), 700),
-			p(mathBlocks{}, 750),
-			p(nested{parser.NewBlockquoteParser()}, 800),
-			p(parser.NewHTMLBlockParser(), 900),
-			p(nested{footnoteBlocks{extension.NewFootnoteBlockParser()}}, 999),
-			p(parser.NewParagraphParser(), 1000),
-		),
+		blockParsers(),
 		parser.WithInlineParsers(
 			p(inlineGuard{}, -1),
 			p(extension.NewTaskCheckBoxParser(), 0),
@@ -747,25 +894,10 @@ var markdown = sync.OnceValue(func() parser.Parser {
 			p(extension.NewLinkifyParser(), 999),
 			p(limited{extension.NewTypographerParser(quotes), always, ignore}, 9999),
 		),
-		parser.WithParagraphTransformers(
-			p(references{parser.LinkReferenceParagraphTransformer}, 100),
-			p(tables{extension.NewTableParagraphTransformer()}, 200),
-		),
-		parser.WithASTTransformers(
-			p(extension.NewTableASTTransformer(), 0),
-			p(extension.NewFootnoteASTTransformer(), 999),
-		),
+		paragraphTransformers(),
+		parser.WithASTTransformers(p(extension.NewTableASTTransformer(), 0)),
 	)
 })
-
-// parse returns the tree of body and the parser context with its references.
-func parse(ctx context.Context, body []byte) (ast.Node, parser.Context) {
-	g := newGuard(ctx, len(body))
-	pc := parser.NewContext()
-	pc.Set(guardKey, g)
-	root := markdown().Parse(&guardReader{text.NewReader(body), g}, parser.WithContext(pc))
-	return root, pc
-}
 
 // splitFront returns where the frontmatter starts and ends. start == end
 // means there is none. A byte order mark is skipped.
@@ -830,6 +962,9 @@ func (x *lineIndex) start(pos int) int {
 // nodeStart returns the offset where a block node begins, or -1.
 func nodeStart(n ast.Node) int {
 	pos := n.Pos()
+	if n.Kind() == east.KindDefinitionList && n.FirstChild() != nil {
+		return nodeStart(n.FirstChild()) // it reports its first ":" instead
+	}
 	if n.Type() == ast.TypeBlock && n.Lines() != nil && n.Lines().Len() > 0 {
 		// A setext heading reports its underline, so the text comes first.
 		if s := n.Lines().At(0).Start; pos < 0 || s < pos {
@@ -874,28 +1009,4 @@ func unescape(b []byte) []byte {
 		out = append(out, b[i])
 	}
 	return out
-}
-
-// refsKey sums up everything outside a block that can change how it looks:
-// link definitions and footnote numbers. It is a short hash, because it goes
-// into the cache key of every block.
-func refsKey(root ast.Node, pc parser.Context) string {
-	var all []string
-	for _, r := range pc.References() {
-		all = append(all, string(r.Label())+"\x00"+string(r.Destination()))
-	}
-	sort.Strings(all)
-	var b bytes.Buffer
-	for _, s := range all {
-		b.WriteString(s)
-		b.WriteByte(1)
-	}
-	if list, ok := root.LastChild().(*east.FootnoteList); ok {
-		for f := list.FirstChild(); f != nil; f = f.NextSibling() {
-			b.WriteByte(2)
-			b.Write(f.(*east.Footnote).Ref)
-		}
-	}
-	sum := sha256.Sum256(b.Bytes())
-	return string(sum[:])
 }

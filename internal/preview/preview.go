@@ -2,6 +2,7 @@ package preview
 
 import (
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -13,10 +14,27 @@ import (
 // file; the receiver decides whether it is safe.
 type OpenLinkMsg struct{ URL string }
 
+// SeekMsg goes on with a search for the next link that takes longer than one
+// key press may. Pass it to Update. It does nothing when it comes too late or
+// belongs to another Preview.
+type SeekMsg struct {
+	view *Preview
+	n    int
+}
+
+// seekLimit is how long one Update may look for a link.
+var seekLimit = 10 * time.Millisecond
+
+// search is a search for a link that is not finished.
+type search struct {
+	dir  int // 0 for none
+	next linkID
+	left int // sections still to go through
+}
+
 const (
 	wheelRows   = 3
 	marginFrom  = 20 // from this width on, one blank column on each side
-	noFocus     = -1
 	noLineAsked = -1
 )
 
@@ -25,12 +43,18 @@ type Preview struct {
 	theme         term.Theme
 	width, height int
 	doc           *Document
-	top           int // first visible row
-	focus         int // index of the focused link in the document, or noFocus
+	top           place  // first visible row
+	focus         linkID // the focused link, or noFocus
 	// asked is the source line last requested by ScrollToLine. It stays in
 	// force across new documents until the user scrolls.
 	asked  int
 	styles map[style]lipgloss.Style
+
+	search  search
+	searchN int // number of the SeekMsg that may go on with it
+
+	sourceLines int
+	noNumbers   bool
 }
 
 // New returns an empty view.
@@ -45,52 +69,90 @@ func (p *Preview) SetSize(width, height int) {
 	p.scrollTo(p.top)
 }
 
-func (p *Preview) margin() int {
-	if p.width >= marginFrom {
-		return 1
+// SetSourceLines sets the number of lines in the file, which decides how wide
+// the line-number column is. Set it before asking for ContentWidth.
+func (p *Preview) SetSourceLines(n int) { p.sourceLines = n }
+
+// SetLineNumbers shows or hides the line-number column. It is on by default.
+// Like a new size, it changes ContentWidth.
+func (p *Preview) SetLineNumbers(on bool) { p.noNumbers = !on }
+
+func (p *Preview) gutter() int {
+	if p.noNumbers {
+		return 0
 	}
-	return 0
+	return term.GutterWidth(p.sourceLines, p.width)
+}
+
+// margins returns the blank columns around the content. The line-number column
+// ends with one, so that the text starts where it does in the editor.
+func (p *Preview) margins() (left, right int) {
+	switch {
+	case p.gutter() > 0:
+		return 0, 1
+	case p.width >= marginFrom:
+		return 1, 1
+	}
+	return 0, 0
 }
 
 // ContentWidth is the width to render documents at.
-func (p *Preview) ContentWidth() int { return max(p.width-1-2*p.margin(), 0) }
+func (p *Preview) ContentWidth() int {
+	left, right := p.margins()
+	return max(p.width-1-p.gutter()-left-right, 0)
+}
 
 // SetDocument shows d, keeping the current source line at the top.
 func (p *Preview) SetDocument(d *Document) {
-	old := p.doc
+	p.search = search{}
+	old, oldTop := p.doc, p.top
 	url := ""
-	if l, _ := p.linkAt(p.focus); l != nil {
-		url = l.url
+	if old != nil {
+		if l, _ := old.link(p.focus); l != nil {
+			url = l.url
+		}
 	}
 	p.doc, p.styles = d, nil
-	if l, _ := p.linkAt(p.focus); l == nil || l.url != url {
-		p.focus = noFocus
+	if d == nil {
+		p.top, p.focus = place{}, noFocus
+		return
+	}
+	if p.focus != noFocus {
+		if l, _ := d.link(p.focus); l == nil || l.url != url {
+			p.focus = noFocus
+		}
 	}
 	switch {
-	case d == nil:
-		p.top = 0
 	case p.asked != noLineAsked:
-		p.scrollTo(d.rowFor(p.asked))
-	case old != nil:
+		p.scrollTo(d.placeFor(p.asked))
+	case old != nil && len(old.sections) > 0 && len(d.sections) > 0:
 		// A long line covers many rows: keep the position within it too.
-		line := old.lineAt(p.top)
-		from, to := old.rowFor(line), d.rowFor(line)
-		into := max(p.top-from, 0)
-		p.scrollTo(to + min(into*d.sameLine(to)/old.sameLine(from), d.sameLine(to)-1))
+		line := old.lineAt(oldTop)
+		from, to := old.placeFor(line), d.placeFor(line)
+		into := 0
+		if from.sec == oldTop.sec {
+			into = max(oldTop.row-from.row, 0)
+		}
+		before, now := old.lay(from.sec).sameLine(from.row), d.lay(to.sec).sameLine(to.row)
+		to.row += min(into*now/before, now-1)
+		p.scrollTo(to)
+	default:
+		p.scrollTo(place{})
 	}
 }
 
-func (p *Preview) scrollTo(row int) {
-	p.top = 0
+func (p *Preview) scrollTo(to place) {
+	p.top = place{}
 	if p.doc != nil {
-		p.top = max(min(row, p.doc.rows-max(p.height, 1)), 0)
+		p.top = p.doc.clamp(to, p.height)
+		p.doc.trim(p.top.sec, p.top.sec)
 	}
 }
 
 // userScroll moves by the user's request, which ends any earlier one.
-func (p *Preview) userScroll(row int) {
+func (p *Preview) userScroll(to place) {
 	p.asked = noLineAsked
-	p.scrollTo(row)
+	p.scrollTo(to)
 }
 
 // TopLine returns the source line of the first visible row.
@@ -103,9 +165,9 @@ func (p *Preview) TopLine() int {
 
 // ScrollToLine puts the nearest block at or before line at the top.
 func (p *Preview) ScrollToLine(line int) {
-	p.asked = max(line, 0)
+	p.asked, p.search = max(line, 0), search{}
 	if p.doc != nil {
-		p.scrollTo(p.doc.rowFor(p.asked))
+		p.scrollTo(p.doc.placeFor(p.asked))
 	}
 }
 
@@ -114,46 +176,57 @@ func (p *Preview) Update(msg tea.Msg) tea.Cmd {
 	if p.doc == nil {
 		return nil
 	}
+	by := func(rows int) { p.userScroll(p.doc.move(p.top, rows)) }
 	page := max(p.height-1, 1)
 	switch msg := msg.(type) {
+	case SeekMsg:
+		if msg.view == p && msg.n == p.searchN && p.search.dir != 0 {
+			return p.seek()
+		}
 	case tea.KeyPressMsg:
-		switch msg.String() {
+		key := msg.String()
+		if key != "tab" && key != "shift+tab" {
+			p.search = search{}
+		}
+		switch key {
 		case "up":
-			p.userScroll(p.top - 1)
+			by(-1)
 		case "down":
-			p.userScroll(p.top + 1)
+			by(1)
 		case "pgup":
-			p.userScroll(p.top - page)
+			by(-page)
 		case "pgdown", "space":
-			p.userScroll(p.top + page)
+			by(page)
 		case "home":
-			p.userScroll(0)
+			p.userScroll(place{})
 		case "end":
-			p.userScroll(p.doc.rows)
+			p.userScroll(p.doc.bottom(max(p.height, 1)))
 		case "tab":
-			p.moveFocus(1)
+			return p.moveFocus(1)
 		case "shift+tab":
-			p.moveFocus(-1)
+			return p.moveFocus(-1)
 		case "enter":
 			// Only a link the user can see may be opened.
-			if l, row := p.linkAt(p.focus); l != nil && p.visible(row) {
+			if l, at := p.doc.link(p.focus); l != nil && p.visible(at) {
 				return open(l.url)
 			}
 		}
 	case tea.MouseWheelMsg:
+		p.search = search{}
 		switch msg.Button {
 		case tea.MouseWheelUp:
-			p.userScroll(p.top - wheelRows)
+			by(-wheelRows)
 		case tea.MouseWheelDown:
-			p.userScroll(p.top + wheelRows)
+			by(wheelRows)
 		}
 	case tea.MouseClickMsg:
+		p.search = search{}
 		if msg.Button != tea.MouseLeft {
 			return nil
 		}
-		if i := p.linkUnder(msg.X, msg.Y); i != noFocus {
-			p.focus = i
-			l, _ := p.linkAt(i)
+		if id := p.linkUnder(msg.X, msg.Y); id != noFocus {
+			p.focus = id
+			l, _ := p.doc.link(id)
 			return open(l.url)
 		}
 	}
@@ -164,83 +237,91 @@ func open(url string) tea.Cmd {
 	return func() tea.Msg { return OpenLinkMsg{URL: url} }
 }
 
-func (p *Preview) visible(row int) bool { return row >= p.top && row < p.top+p.height }
-
-// linkAt returns link i of the document and its first row, or nil.
-func (p *Preview) linkAt(i int) (*link, int) {
-	if p.doc == nil || i < 0 || i >= p.doc.links {
-		return nil, 0
-	}
-	bs := p.doc.blocks
-	lo, hi := 0, len(bs)-1
-	for lo < hi { // the last block that starts at or before link i
-		if mid := (lo + hi + 1) / 2; bs[mid].firstLink <= i {
-			lo = mid
-		} else {
-			hi = mid - 1
-		}
-	}
-	l := &bs[lo].links[i-bs[lo].firstLink]
-	return l, bs[lo].top + int(l.row)
+func (p *Preview) visible(at place) bool {
+	n := p.doc.distance(p.top, at, p.height)
+	return n >= 0 && n < p.height
 }
 
 // moveFocus goes to the next link in direction dir. When the focused link is
-// out of sight, it starts from the visible rows instead. It wraps around.
-func (p *Preview) moveFocus(dir int) {
-	n := p.doc.links
-	if n == 0 {
-		return
+// out of sight, it starts from the visible rows instead. It wraps around. If
+// that search is still going on, it only goes on with it.
+func (p *Preview) moveFocus(dir int) tea.Cmd {
+	d := p.doc
+	if len(d.sections) == 0 {
+		return nil
 	}
-	next := p.focus + dir
-	if l, row := p.linkAt(p.focus); l == nil || !p.visible(row) {
-		// Binary search for the first link at or below the top row, or for
-		// a backward move, the first one below the view.
+	if p.search.dir == dir {
+		return p.seek()
+	}
+	next := linkID{p.focus.sec, p.focus.i + dir}
+	if l, at := d.link(p.focus); l == nil || !p.visible(at) {
+		// The first link at or below the top row, or for a backward move, the
+		// last one above the end of the view.
 		from := p.top
 		if dir < 0 {
-			from = p.top + p.height
-		}
-		lo, hi := 0, n
-		for lo < hi {
-			mid := (lo + hi) / 2
-			if _, row := p.linkAt(mid); row < from {
-				lo = mid + 1
-			} else {
-				hi = mid
+			from.row += p.height
+			for from.sec < len(d.sections)-1 && from.row >= d.lay(from.sec).rows {
+				from = place{from.sec + 1, from.row - d.lay(from.sec).rows}
 			}
 		}
-		next = lo
+		next = linkID{sec: from.sec}
+		for next.i < d.links(from.sec) {
+			if _, at := d.link(next); !at.before(from) {
+				break
+			}
+			next.i++
+		}
 		if dir < 0 {
-			next--
+			next.i--
 		}
 	}
-	p.focus = (next + n) % n
-	if _, row := p.linkAt(p.focus); row < p.top {
-		p.userScroll(row)
-	} else if !p.visible(row) {
-		p.userScroll(row - p.height + 1)
+	p.search = search{dir, next, len(d.sections) + 1}
+	return p.seek()
+}
+
+// seek goes on with the search. It returns a command for the rest of it if
+// that takes too long. Until then, the focus stays where it was.
+func (p *Preview) seek() tea.Cmd {
+	d := p.doc
+	if !d.seek(&p.search, p.top.sec, time.Now().Add(seekLimit)) {
+		p.searchN++
+		msg := SeekMsg{p, p.searchN}
+		return func() tea.Msg { return msg }
 	}
+	p.focus, p.search = p.search.next, search{}
+	if p.focus == noFocus {
+		return nil
+	}
+	if _, at := d.link(p.focus); at.before(p.top) {
+		p.userScroll(at)
+	} else if !p.visible(at) {
+		p.userScroll(d.move(at, 1-p.height))
+	}
+	return nil
 }
 
 // linkUnder returns the link drawn at a cell of the view, or noFocus.
-func (p *Preview) linkUnder(x, y int) int {
-	if x < 0 || x >= p.width-1 || y < 0 || y >= p.height {
+func (p *Preview) linkUnder(x, y int) linkID {
+	d := p.doc
+	if x < 0 || x >= p.width-1 || y < 0 || y >= p.height || len(d.sections) == 0 || d.below(p.top, y+1) <= y {
 		return noFocus
 	}
-	i, inner := p.doc.find(p.top + y)
-	if i < 0 || inner >= len(p.doc.blocks[i].rows) {
+	at := d.move(p.top, y)
+	b, r := d.lay(at.sec).row(at.row)
+	if r == nil {
 		return noFocus
 	}
-	b := p.doc.blocks[i]
-	x -= p.margin() + int(b.left)
+	left, _ := p.margins()
+	x -= p.gutter() + left + int(b.left)
 	if x < 0 {
 		return noFocus
 	}
-	for _, s := range b.rows[inner].spans {
+	for _, s := range r.spans {
 		if x < int(s.w) {
 			if s.link == 0 {
 				return noFocus
 			}
-			return b.firstLink + int(s.link) - 1
+			return linkID{at.sec, b.firstLink + int(s.link) - 1}
 		}
 		x -= int(s.w)
 	}
@@ -249,35 +330,68 @@ func (p *Preview) linkUnder(x, y int) int {
 
 // View draws exactly the size given to SetSize.
 func (p *Preview) View() string {
-	total := 0
-	if p.doc != nil {
-		total = p.doc.rows
-	}
-	bar := term.Scrollbar(p.theme, p.height, total, p.top)
 	lines := make([]string, p.height)
 	if p.width == 0 {
 		return strings.Join(lines, "\n")
 	}
-	for y := range lines {
-		lines[y] = term.Fit(p.row(p.top+y), p.width-1) + bar[y]
+	gutter, y := p.gutter(), 0
+	above, total := 0, 0
+	if p.doc != nil {
+		at := p.top
+		p.doc.painter.begin()
+		for ; at.sec < len(p.doc.sections) && y < p.height; at = (place{at.sec + 1, 0}) {
+			body := p.doc.lay(at.sec)
+			for ; at.row < body.rows && y < p.height; at.row++ {
+				b, r := body.row(at.row)
+				var code []span
+				if r != nil && r.code > 0 {
+					code = p.doc.painter.code(at, b, r)
+				}
+				lines[y] = p.row(at.sec, b, r, gutter, code)
+				y++
+			}
+			if y == p.height && at.row < body.rows {
+				break
+			}
+		}
+		more := p.doc.below(at, 1) > 0
+		above, total = p.doc.extent(p.top)
+		if more {
+			total = max(total, above+p.height+1) // estimates can be too low
+		}
+		p.doc.trim(p.top.sec, at.sec)
+	}
+	bar := term.Scrollbar(p.theme, p.height, total, above)
+	for i := range lines {
+		if i >= y {
+			lines[i] = term.Gutter(p.theme, gutter, -1, false)
+		}
+		lines[i] = term.Fit(lines[i], p.width-1) + bar[i]
 	}
 	return strings.Join(lines, "\n")
 }
 
-func (p *Preview) row(y int) string {
-	if p.doc == nil || y >= p.doc.rows {
-		return ""
+// row draws one row of a section. It is blank when r is nil. Colored code, if
+// there is any, takes the place of the last span.
+func (p *Preview) row(sec int, blk *placed, r *row, gutter int, code []span) string {
+	if r == nil {
+		return term.Gutter(p.theme, gutter, -1, false)
 	}
-	i, inner := p.doc.find(y)
-	if i < 0 || inner >= len(p.doc.blocks[i].rows) {
-		return ""
+	line := -1
+	if r.num {
+		line = blk.line + int(r.line)
 	}
-	blk := p.doc.blocks[i]
+	left, _ := p.margins()
 	var b strings.Builder
-	b.WriteString(strings.Repeat(" ", p.margin()+int(blk.left)))
-	for _, s := range blk.rows[inner].spans {
+	b.WriteString(term.Gutter(p.theme, gutter, line, false))
+	b.WriteString(strings.Repeat(" ", left+int(blk.left)))
+	for i, s := range r.spans {
 		switch {
-		case s.link > 0 && blk.firstLink+int(s.link)-1 == p.focus:
+		case len(code) > 0 && i == len(r.spans)-1:
+			for _, c := range code {
+				b.WriteString(p.style(c.sty).Render(c.text))
+			}
+		case s.link > 0 && p.focus == linkID{sec, blk.firstLink + int(s.link) - 1}:
 			b.WriteString(p.doc.theme.LinkFocus.Render(s.text))
 		case s.sty&^sVerbatim == 0:
 			b.WriteString(s.text)
@@ -301,6 +415,8 @@ func (p *Preview) style(s style) lipgloss.Style {
 		bit style
 		sty lipgloss.Style
 	}{
+		{sKeyword, t.Keyword}, {sString, t.String}, {sComment, t.Comment},
+		{sNumber, t.Number}, {sFunction, t.Function}, {sType, t.Type},
 		{sLink, t.Link}, {sCode, t.Code}, {sMath, t.Math}, {sAccent, t.Accent},
 		{sHeading, t.Heading}, {sQuote, t.Quote}, {sRule, t.Rule}, {sMuted, t.Muted},
 		{sStrong, t.Strong}, {sEmphasis, t.Emphasis}, {sStrike, t.Strike}, {sMark, t.Mark},
