@@ -30,28 +30,51 @@
 ## Install
 
 1. Download the file for your system from the [releases page](https://github.com/SAUNAK-RAMIYA-SEBASAN/rise/releases).
-2. Unpack it and put `rise` in a folder that is in your `PATH`.
-3. Run `rise notes.md`.
+2. Unpack it into a folder that will stay, such as `D:\Tools\rise`.
+3. [Make it run from anywhere](#run-it-from-anywhere), then try `rise notes.md`.
 
 The programs are not signed, so your system may warn you once:
 
 - **Windows:** choose **More info**, then **Run anyway**.
 - **macOS:** run `xattr -d com.apple.quarantine rise`.
 
-<details>
-<summary><b>Build it yourself</b></summary>
+### Build it yourself
 
-Install [Go](https://go.dev/dl/) 1.27 or newer, then:
+Install [Go](https://go.dev/dl/) 1.27 or newer, then run this in a terminal:
 
 ```
 git clone https://github.com/SAUNAK-RAMIYA-SEBASAN/rise.git
 cd rise
-go build -o rise.exe .
+go install -trimpath -ldflags "-s -w -X main.version=v1.0.0" .
 ```
 
-Leave out `.exe` on macOS and Linux.
+This puts `rise` into Go's program folder: `C:\Users\<you>\go\bin` on Windows, `~/go/bin` on macOS and Linux. To update, run `git pull` and then the same `go install` command with the new version number.
 
-</details>
+### Run it from anywhere
+
+Your terminal finds `rise` in every folder and on every drive once the folder that holds it is in your `PATH`. Go's program folder often is already: open a new terminal and run `rise --version`. If that prints a version, you are done.
+
+**Windows**
+
+1. In the Start menu, search for **Edit environment variables for your account** and open it.
+2. Select **Path**, then **Edit**, then **New**.
+3. Enter the folder that holds `rise.exe`, such as `D:\Tools\rise`, and press **OK** in both windows.
+4. Open a new terminal and run `rise --version`.
+
+**macOS and Linux**
+
+Add this line to `~/.zshrc` (macOS) or `~/.bashrc` (most Linux systems), with the folder that holds `rise`, then open a new terminal:
+
+```
+export PATH="$PATH:$HOME/go/bin"
+```
+
+### Undo it
+
+1. If you used `rise --register`, run `rise --unregister` first.
+2. Delete `rise.exe` (`rise` on macOS and Linux).
+3. If you added a folder to your `PATH`, remove that entry or line again. Leave Go's program folder in if you use other Go programs.
+4. To remove the settings too, delete `%APPDATA%\rise` and `%LOCALAPPDATA%\rise` on Windows, `~/Library/Application Support/rise` on macOS, or `~/.config/rise` on Linux. This also deletes text that was recovered after a crash and not saved yet.
 
 rise is made for Windows. The macOS and Linux versions come from the same code and get the same automated tests. By hand, Linux was only tried briefly (in WSL), and **macOS not at all yet**.
 
