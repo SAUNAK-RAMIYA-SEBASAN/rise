@@ -40,6 +40,7 @@ type picker struct {
 
 type item struct {
 	label, detail string // both safe to draw
+	link          bool   // detail says where it leads, so some of it is always shown
 	path          string // of a recent file
 	run           func(m *Model) tea.Cmd
 }
@@ -196,8 +197,15 @@ func (m *Model) pickerLines(width int) []string {
 		// The detail may take at most half, and only what the label leaves.
 		detail := it.detail
 		room := width - lipgloss.Width(it.label) - 4
+		if it.link {
+			room = max(room, width/2)
+		}
 		if lipgloss.Width(detail) > room {
-			detail = ""
+			if it.link { // the start names the server
+				detail = " " + term.Fit(detail, room-2) + "…"
+			} else {
+				detail = ""
+			}
 		}
 		mark := "  "
 		if i == p.sel {
@@ -292,16 +300,20 @@ func (m *Model) goTo(line int) tea.Cmd {
 }
 
 type filesMsg struct {
-	id   int
-	dir  string
-	dirs []string
-	text []string
-	more bool
-	err  error
+	id    int
+	dir   string
+	dirs  []string
+	text  []string
+	links map[string]string // where files that are links lead
+	more  bool
+	err   error
 }
 
 // openFile shows the recent files and the folder of the current one.
 func (m *Model) openFile() tea.Cmd {
+	if cmd, ok := m.takeDrop(); ok {
+		return cmd
+	}
 	dir := "."
 	if m.file.Path != "" {
 		dir = filepath.Dir(m.file.Path)
@@ -361,16 +373,18 @@ func (m *Model) recentReady(msg recentMsg) tea.Cmd {
 	p.refilter()
 	return func() tea.Msg {
 		files := filesMsg{id: msg.id, dir: msg.dir}
-		files.dirs, files.text, files.more, files.err = list(msg.dir)
+		files.dirs, files.text, files.links, files.more, files.err = list(msg.dir)
 		return files
 	}
 }
 
-// list returns the folders and the Markdown and text files in dir.
-func list(dir string) (dirs, files []string, more bool, err error) {
+// list returns the folders and the Markdown and text files in dir. Files can be
+// links, maybe to a server, so it also says where they lead, without going there.
+func list(dir string) (dirs, files []string, links map[string]string, more bool, err error) {
+	links = map[string]string{}
 	f, err := os.Open(dir)
 	if err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
 	}
 	defer f.Close()
 	entries, err := f.ReadDir(maxEntries)
@@ -382,6 +396,13 @@ func list(dir string) (dirs, files []string, more bool, err error) {
 			dirs = append(dirs, name)
 		case platform.IsTextName(name):
 			files = append(files, name)
+			if !e.Type().IsRegular() {
+				target, err := os.Readlink(filepath.Join(dir, name))
+				if err != nil {
+					target = "unknown"
+				}
+				links[name] = target
+			}
 		}
 	}
 	if err == io.EOF {
@@ -390,7 +411,7 @@ func list(dir string) (dirs, files []string, more bool, err error) {
 	fold := func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) }
 	slices.SortFunc(dirs, fold)
 	slices.SortFunc(files, fold)
-	return dirs, files, more, err
+	return dirs, files, links, more, err
 }
 
 func (m *Model) filesReady(msg filesMsg) {
@@ -410,7 +431,12 @@ func (m *Model) filesReady(msg filesMsg) {
 		if slices.ContainsFunc(p.items, func(it item) bool { return it.path != "" && platform.SamePath(it.path, path) }) {
 			continue
 		}
-		p.items = append(p.items, item{label: oneLine(name), run: func(m *Model) tea.Cmd { return m.load(path, true) }})
+		detail := ""
+		to, link := msg.links[name]
+		if link {
+			detail = oneLine("link to " + to)
+		}
+		p.items = append(p.items, item{label: oneLine(name), detail: detail, link: link, run: func(m *Model) tea.Cmd { return m.load(path, true) }})
 	}
 	if up := filepath.Dir(msg.dir); up != msg.dir {
 		p.items = append(p.items, folder("..", up))

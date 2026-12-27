@@ -114,9 +114,11 @@ type tab struct {
 	rendered     bool // the preview holds a document for this file
 	renderedVer  uint64
 	renderedOpt  options
-	failed       bool // that render failed; do not repeat it
-	pendingLine  int  // where to scroll once the render arrives, or -1
-	previewStart int  // the preview's top line when it was last opened
+	failed       bool   // that render failed; do not repeat it
+	shownVer     uint64 // the version the preview shows
+	tickedVer    uint64 // the same, but with the check boxes ticked since
+	pendingLine  int    // where to scroll once the render arrives, or -1
+	previewStart int    // the preview's top line when it was last opened
 
 	saving   bool
 	savingV  uint64
@@ -158,34 +160,40 @@ type Model struct {
 	screenCaps tea.ImageSupportMsg
 	noColor    bool
 
-	dialog    dialog
-	then      after
-	input     textinput.Model
-	inputErr  string
-	helpTop   int
-	picker    picker
-	find      finder
-	question  int    // counts the unsaved-changes questions
-	lastKey   string // to tell a held key from a new press
-	lastAt    time.Time
-	inputs    int  // key presses and clicks so far
-	noWait    bool // the user chose not to wait for the settings, while m.then is set
-	now       func() time.Time
-	waitID    int
-	slow      bool                   // the wait takes so long that giving up is offered
-	changes   []func(*config.Config) // settings still to be written
-	rec       *recovery.Session
-	found     *recovery.Found
-	restoring []recovery.Copy // restored, but without a copy of their own yet
-	copies    map[int]uint64  // the version each tab's copy holds
-	backing   bool            // copies are being written
-	backupDue bool            // a timer runs for the next ones
-	backupBad bool            // the last ones failed, and the user knows
-	checking  bool            // the disk is being looked at
-	quitting  bool            // decided; nothing may change any more
-	loading   bool
-	loadID    int // a load that was given up has an older id
-	dragging  bool
+	dialog         dialog
+	then           after
+	input          textinput.Model
+	inputErr       string
+	helpTop        int
+	picker         picker
+	find           finder
+	question       int    // counts the unsaved-changes questions
+	lastKey        string // to tell a held key from a new press
+	lastAt         time.Time
+	clickX, clickY int // the last click in Preview
+	clickAt        time.Time
+	inputs         int  // key presses and clicks so far
+	noWait         bool // the user chose not to wait for the settings, while m.then is set
+	now            func() time.Time
+	waitID         int
+	slow           bool                   // the wait takes so long that giving up is offered
+	changes        []func(*config.Config) // settings still to be written
+	rec            *recovery.Session
+	found          *recovery.Found
+	restoring      []recovery.Copy // restored, but without a copy of their own yet
+	copies         map[int]uint64  // the version each tab's copy holds
+	backing        bool            // copies are being written
+	backupDue      bool            // a timer runs for the next ones
+	backupBad      bool            // the last ones failed, and the user knows
+	checking       bool            // the disk is being looked at
+	quitting       bool            // decided; nothing may change any more
+	loading        bool
+	loadID         int // a load that was given up has an older id
+	dragging       bool
+	queue          []string      // files to open after the one that is loading
+	drop           dropMsg       // files whose path was just pasted
+	piped          bool          // started with the output of another program
+	missed         []config.Spot // tabs of the last time that could not be opened
 
 	// While the clipboard is in use, input waits in held, so that keys pressed
 	// after a paste cannot overtake it.
@@ -397,7 +405,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 			t.failed = true
 			return m.say("Preview failed: "+msg.err.Error(), true)
 		}
-		t.rendered = true
+		t.rendered, t.shownVer = true, t.renderedVer
 		t.pv.SetDocument(msg.doc)
 		if t.pendingLine >= 0 {
 			t.pv.ScrollToLine(t.pendingLine)
@@ -482,9 +490,19 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		}
 
 	case preview.OpenLinkMsg:
-		if m.dialog == dialogNone { // it must not replace a question
+		if m.dialog == dialogNone && msg.From == m.pv { // it must not replace a question
 			return m.openLink(msg.URL)
 		}
+	case preview.TickMsg:
+		if m.dialog == dialogNone && msg.From == m.pv {
+			return m.tick(msg.Offset)
+		}
+	case preview.CopyMsg:
+		if m.dialog == dialogNone && msg.From == m.pv {
+			return m.copyCode(msg.Text)
+		}
+	case dropMsg:
+		return m.dropReady(msg)
 	case preview.SeekMsg:
 		return m.pv.Update(msg) // goes on looking for the next link
 	case linkMsg:
@@ -499,12 +517,19 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case tea.KeyPressMsg:
 		return m.keyPress(msg)
 	case tea.PasteMsg:
+		// Between WezTerm and a program, Windows adds one for each Shift.
+		if msg.Content = strings.ReplaceAll(msg.Content, "\x00", ""); msg.Content == "" {
+			return nil // it must not delete the selection
+		}
 		if m.activeInput() != nil {
 			return m.pasteInput(msg.Content)
 		}
-		if m.dialog == dialogNone && m.mode == modeEdit {
-			msg.Content = term.Clean(msg.Content)
-			return m.ed.Update(msg)
+		if m.dialog == dialogNone {
+			if m.mode == modeEdit {
+				msg.Content = term.Clean(msg.Content)
+				m.ed.Update(msg)
+			}
+			return m.pasted(msg.Content)
 		}
 	case tea.MouseMsg:
 		return m.mouse(msg)
@@ -576,14 +601,7 @@ func (m *Model) pasteInput(text string) tea.Cmd {
 	return m.updateInput(tea.PasteMsg{Content: text})
 }
 
-func visible(s string) string {
-	return strings.Map(func(r rune) rune {
-		if term.SafeRune(r) != r {
-			return -1
-		}
-		return r
-	}, s)
-}
+func visible(s string) string { return term.Strip(s) }
 
 func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 	// A key held a little too long must not answer a question that has just
@@ -591,6 +609,7 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 	now, name := m.now(), msg.String()
 	held := msg.IsRepeat || name == m.lastKey && now.Sub(m.lastAt) < 700*time.Millisecond
 	m.lastKey, m.lastAt = name, now
+	m.clickAt = time.Time{}
 	m.inputs++
 	switch m.dialog {
 	case dialogHelp:
@@ -693,6 +712,9 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 		case key.Matches(msg, keys.Reading), m.reading && msg.String() == "esc":
 			return m.toggleReading()
 		}
+		if held && name == "enter" {
+			return nil // or a held key would start one program after the other
+		}
 		return m.pv.Update(msg)
 	}
 	switch {
@@ -724,6 +746,12 @@ func (m *Model) copy() tea.Cmd {
 		return nil
 	}
 	m.clip = text
+	return m.toClipboard()
+}
+
+// toClipboard puts m.clip on the system's clipboard.
+func (m *Model) toClipboard() tea.Cmd {
+	text := m.clip
 	return m.useClipboard(false, func() clipMsg {
 		err := platform.WriteClipboard(text)
 		return clipMsg{err: err, seq: platform.ClipboardSequence()}
@@ -739,6 +767,7 @@ func (m *Model) mouse(msg tea.MouseMsg) tea.Cmd {
 	}
 	wheel := 0
 	if _, ok := msg.(tea.MouseWheelMsg); ok {
+		m.clickAt = time.Time{} // something else is under the pointer now
 		switch p.Button {
 		case tea.MouseWheelUp:
 			wheel = -3
@@ -789,6 +818,13 @@ func (m *Model) mouse(msg tea.MouseMsg) tea.Cmd {
 		return nil
 	}
 	if m.mode == modePreview {
+		if click {
+			again := p.X == m.clickX && p.Y == m.clickY && m.now().Sub(m.clickAt) < 500*time.Millisecond
+			m.clickX, m.clickY, m.clickAt = p.X, p.Y, m.now()
+			if again {
+				return nil // a double click must not open a link twice
+			}
+		}
 		return m.pv.Update(inner)
 	}
 	return m.ed.Update(inner)

@@ -56,6 +56,7 @@ func init() { // not a literal: the palette refers back to commands
 		{bind("Ctrl+PgUp", "Previous tab", "ctrl+pgup"), func(m *Model) tea.Cmd { return m.step(-1) }},
 		{bind("Ctrl+F", "Find", "ctrl+f"), func(m *Model) tea.Cmd { return m.openFind(false) }},
 		{bind("Ctrl+R", "Find and replace", "ctrl+r"), func(m *Model) tea.Cmd { return m.openFind(true) }},
+		{bind("Ctrl+T", "Align the table at the cursor", "ctrl+t"), (*Model).alignTable},
 		{bind("Ctrl+L", "Go to heading", "ctrl+l"), (*Model).outline},
 		{bind("Ctrl+P", "All commands", "ctrl+p"), (*Model).palette},
 		{bind("", "Reading view"), (*Model).toggleReading},
@@ -78,6 +79,14 @@ func init() { // not a literal: the palette refers back to commands
 				state = "on"
 			}
 			return tea.Batch(m.say("Auto-save is "+state, false), m.change(func(c *config.Config) { c.AutoSave = on }))
+		}},
+		{bind("", "Turn reopening the last tabs on or off"), func(m *Model) tea.Cmd {
+			on := !m.config.RestoreTabs
+			state := "off"
+			if on {
+				state = "on"
+			}
+			return tea.Batch(m.say("Reopening the last tabs is "+state, false), m.change(func(c *config.Config) { c.RestoreTabs = on }))
 		}},
 		{bind("", "Open the settings file"), (*Model).openConfig},
 		{bind("Ctrl+G", "Show this help", "ctrl+g", "f1"), (*Model).help},
@@ -107,8 +116,9 @@ func helpGroups() []helpGroup {
 		}},
 		{"Preview", []key.Binding{
 			keys.PreviewHelp, keys.Reading,
-			bind("Tab", "Next link; Shift+Tab goes back"),
-			bind("Enter", "Open the selected link"),
+			bind("Tab", "Next link, check box or [copy]"),
+			bind("Shift+Tab", "The one before"),
+			bind("Enter", "Open, tick or copy the selected one"),
 			bind("↑ ↓ PgUp PgDn", "Scroll"),
 		}},
 	}

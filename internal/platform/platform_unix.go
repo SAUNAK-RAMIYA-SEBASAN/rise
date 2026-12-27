@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -68,3 +69,18 @@ func SamePath(a, b string) bool { return filepath.Clean(a) == filepath.Clean(b) 
 
 // Output returns the terminal to write to.
 func Output() io.Writer { return os.Stdout }
+
+var errWindowsOnly = errors.New("this works on Windows only")
+
+// Register is for Explorer on Windows.
+func Register() error { return errWindowsOnly }
+
+// Unregister is for Explorer on Windows.
+func Unregister() error { return errWindowsOnly }
+
+// FakeTerminal is only needed on Windows.
+func FakeTerminal(*os.File) bool { return false }
+
+// UseConsole does nothing here: Bubble Tea opens the terminal itself, and can
+// stop reading from it.
+func UseConsole() {}

@@ -167,6 +167,22 @@ func Load(path string) (*File, error) {
 	return &File{Path: abs, Text: text, Format: format, Exists: true, Disk: disk}, nil
 }
 
+// Read reads a text that is not in a file, such as the output of a program.
+func Read(r io.Reader) (*File, error) {
+	data, err := io.ReadAll(io.LimitReader(r, MaxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > MaxSize {
+		return nil, ErrTooLarge
+	}
+	text, format, err := decode(data)
+	if err != nil {
+		return nil, err
+	}
+	return &File{Text: text, Format: format}, nil
+}
+
 var utf8BOM = []byte{0xef, 0xbb, 0xbf}
 
 func decode(data []byte) (string, Format, error) {

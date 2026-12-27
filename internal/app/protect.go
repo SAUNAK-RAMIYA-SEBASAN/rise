@@ -269,6 +269,7 @@ func (m *Model) Protect(root string) {
 // chose to discard it. It returns how many it kept.
 func (m *Model) Finish() (kept int) {
 	rec := m.rec.Take() // a backup may still be running
+	defer m.keepSession()
 	failed := false
 	var needed []int
 	for _, t := range m.tabs {

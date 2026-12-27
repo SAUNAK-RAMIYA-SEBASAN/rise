@@ -250,7 +250,7 @@ func TestPastedTextCanBeReopened(t *testing.T) {
 	m.useClipboard(true, func() clipMsg { return clipMsg{} })
 	run(t, m, clipMsg{id: m.clipID, paste: true, text: "\xed\xa0\xbd"})
 	press(t, m, "ctrl+s")
-	if got := disk(t, p); got != "a\ufffdb\ufffd" || m.ed.Dirty() {
+	if got := disk(t, p); got != "ab\ufffd" || m.ed.Dirty() {
 		t.Fatalf("saved %q", got)
 	}
 }

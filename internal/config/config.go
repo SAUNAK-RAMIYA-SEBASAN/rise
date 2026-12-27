@@ -28,10 +28,13 @@ type Config struct {
 	TextWidth   int  `json:"text_width"` // widest text column in Preview
 	Images      bool `json:"images"`     // show pictures in Preview, not only their text
 	AutoSave    bool `json:"auto_save"`
+	RestoreTabs bool `json:"restore_tabs"` // open the last tabs again when started without a file
 }
 
 // Default returns the settings used when nothing else is said.
-func Default() Config { return Config{LineNumbers: true, Colors: true, TextWidth: 100, Images: true} }
+func Default() Config {
+	return Config{LineNumbers: true, Colors: true, TextWidth: 100, Images: true, RestoreTabs: true}
+}
 
 func (c *Config) check() error {
 	if c.TextWidth < 20 || c.TextWidth > 1000 {
@@ -148,6 +151,56 @@ func (s *Store) Touch(path string, keep bool) error {
 		list = slices.Insert(list, 0, path)
 	}
 	return s.write(s.recentPath(), list[:min(len(list), MaxRecent)])
+}
+
+// maxTabs is how many tabs are opened again.
+const maxTabs = 30
+
+// Spot is a tab that was open, and the place the user was at.
+type Spot struct {
+	Path    string `json:"path"`
+	Line    int    `json:"line"`
+	Col     int    `json:"col"`
+	Top     int    `json:"top"`
+	Preview bool   `json:"preview,omitempty"`
+	Failed  int    `json:"failed,omitempty"` // how many starts in a row could not open it
+}
+
+// Session is what was open when the program last ended.
+type Session struct {
+	Tabs   []Spot `json:"tabs"`
+	Active int    `json:"active"`
+}
+
+func (s *Store) sessionPath() string { return filepath.Join(s.Dir, "session.json") }
+
+// Session returns the last session, or an empty one.
+func (s *Store) Session() (out Session) {
+	if s.Dir == "" {
+		return out
+	}
+	data, err := read(s.sessionPath())
+	if err != nil || json.Unmarshal(data, &out) != nil {
+		return Session{}
+	}
+	out.Tabs = slices.DeleteFunc(out.Tabs, func(t Spot) bool { return !filepath.IsAbs(t.Path) })
+	out.Tabs = out.Tabs[:min(len(out.Tabs), maxTabs)]
+	for i := len(out.Tabs) - 1; i > 0; i-- { // one tab for each file
+		if slices.ContainsFunc(out.Tabs[:i], func(t Spot) bool { return platform.SamePath(t.Path, out.Tabs[i].Path) }) {
+			out.Tabs = slices.Delete(out.Tabs, i, i+1)
+		}
+	}
+	return out
+}
+
+// SaveSession replaces the last session.
+func (s *Store) SaveSession(v Session) error {
+	if s.Dir == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.write(s.sessionPath(), v)
 }
 
 func read(path string) ([]byte, error) {

@@ -49,6 +49,7 @@ func (t *tab) dropPreview(m *Model) {
 		}
 	}
 	t.rendered, t.rendering, t.failed = false, false, false
+	t.shownVer, t.tickedVer = 0, 0
 	t.pv = preview.New(m.theme)
 	t.apply(m)
 }
@@ -303,7 +304,7 @@ func (m *Model) leave(a after) tea.Cmd {
 
 // giveUp cancels whatever a dialog was about.
 func (m *Model) giveUp() {
-	m.dialog, m.then, m.loading, m.noWait = dialogNone, after{}, false, false
+	m.dialog, m.then, m.loading, m.noWait, m.queue = dialogNone, after{}, false, false, nil
 	for _, t := range m.tabs {
 		t.dropped, t.given = false, false
 	}
@@ -396,6 +397,16 @@ func (m *Model) loaded(msg loadedMsg) tea.Cmd {
 	if msg.id != m.loadID || !m.loading {
 		return nil
 	}
+	rest := m.queue
+	m.queue = nil
+	cmd := m.opened(msg)
+	if len(rest) > 0 && m.dialog == dialogNone {
+		cmd = tea.Batch(cmd, m.loadAll(rest))
+	}
+	return cmd
+}
+
+func (m *Model) opened(msg loadedMsg) tea.Cmd {
 	m.loading, m.dialog = false, dialogNone
 	if msg.into != nil {
 		return m.reloaded(msg)
@@ -432,6 +443,9 @@ func (m *Model) openLink(target string) tea.Cmd {
 	}
 	if m.file.Path == "" {
 		return m.say("Save this file before opening relative links", true)
+	}
+	if platform.MediaKind(target) != "" {
+		return m.openMedia(target)
 	}
 	doc, inputs, dir := m.doc, m.inputs, filepath.Dir(m.file.Path)
 	return func() tea.Msg {
