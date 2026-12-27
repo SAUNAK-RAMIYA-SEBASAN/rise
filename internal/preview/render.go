@@ -348,24 +348,22 @@ func (r *layout) hangSpans(m []span, width int, line int32, content func(width i
 	return append(r.hardWrap(strings.TrimRight(marker, " "), width, sAccent, line), rows...)
 }
 
+// heading tells the levels apart by a line below or by italics, since a
+// terminal has one size of letters and color alone is not enough.
 func (r *layout) heading(n *ast.Heading, width int, line int32) []row {
-	runs := r.inline(n, sHeading, line)
-	if n.Level > 2 {
-		mark := run{text: strings.Repeat("#", n.Level) + " ", sty: sHeading, line: line}
-		runs = append([]run{mark}, runs...)
+	sty := sHeading
+	if n.Level > 4 {
+		sty |= sEmphasis
 	}
-	rows := r.wrapRuns(runs, width)
-	if len(rows) == 0 || n.Level > 2 {
+	rows := r.wrapRuns(r.inline(n, sty, line), width)
+	if len(rows) == 0 || n.Level > 3 {
 		return rows
 	}
 	widest := int32(1)
 	for _, row := range rows {
 		widest = max(widest, row.w)
 	}
-	under := "═"
-	if n.Level == 2 {
-		under = "─"
-	}
+	under := [...]string{"═", "─", "┄"}[n.Level-1]
 	s := plainSpan(strings.Repeat(under, min(int(widest), width)), sHeading)
 	return append(rows, row{spans: []span{s}, w: s.w, line: rows[len(rows)-1].line})
 }

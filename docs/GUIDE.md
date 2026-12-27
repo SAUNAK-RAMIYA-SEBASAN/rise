@@ -22,7 +22,8 @@ What each part of rise does, how to use it, and why some things are the way they
 
 ## Preview
 
-- **Text:** headings, lists, quotes, tables, task lists, strikethrough, footnotes, definition lists, frontmatter, marked text, curly quotes, and sub- and superscript (`H~2~O`, `x^2^`).
+- **Headings** show their level by the line below them: double for `#`, single for `##`, dotted for `###`. `####` is bold only, and the two smallest are also italic.
+- **Text:** lists, quotes, tables, task lists, strikethrough, footnotes, definition lists, frontmatter, marked text, curly quotes, and sub- and superscript (`H~2~O`, `x^2^`).
 - **Code** has colors for most languages. `[copy]` copies the block without its last line break, so a shell does not run it at once.
 - **Math:** `$...$` in a line, and `$$` around a formula of its own, drawn over several lines.
 - **Check boxes:** a click changes one letter in the source. `Ctrl+Z` in Edit undoes it.
