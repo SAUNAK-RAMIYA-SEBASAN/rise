@@ -77,6 +77,9 @@ func TestTabVisitsEveryLink(t *testing.T) {
 	var want []string
 	for _, b := range all.blocks {
 		for _, l := range b.links {
+			if l.act == actCopy {
+				l.url = "copy"
+			}
 			want = append(want, l.url)
 		}
 	}
@@ -152,7 +155,7 @@ func TestLineNumbers(t *testing.T) {
 		"   6 a paragraph that is", "     long enough to wrap", "",
 		"   9 • item", "  10   ◦ inner", "",
 		"  12 a                │ b", "     ─────────────────┼──", "  14 cell that wraps  │ d", "     here             │", "",
-		"     ╭─", "  17 │ code", "  18 │", "  19 │ more code that doe", "     ┊ s not fit", "     ╰─", "",
+		"     ╭─ [copy]", "  17 │ code", "  18 │", "  19 │ more code that doe", "     ┊ s not fit", "     ╰─", "",
 		"  22 ────────────────────", "",
 		"  23 ▌ q", "",
 		"  27 end[1]", "",

@@ -92,13 +92,13 @@ func (a *lookahead) at(pos, n int) string {
 	return a.text[pos-a.pos:][:n]
 }
 
-// asciiRow does the work of fillRow for a row of printable ASCII, where every
-// byte is one cell, without building clusters. s is the text from the start of
+// asciiRow does the work of fillRow for a row of ASCII without tabs, where every
+// byte is one cell, control characters too, without building clusters. s is the text from the start of
 // the row, at least room+3 bytes unless the line ends sooner. It returns the
 // length of the row, or 0 when fillRow has to decide.
 func asciiRow(s string, room, minBreak int) int {
 	for i := 0; i < len(s); i++ {
-		if s[i] < ' ' || s[i] > '~' {
+		if s[i] == '\t' || s[i] > 0x7f {
 			return 0
 		}
 	}
@@ -170,7 +170,11 @@ func fillRow(b *buffer, pos, end, width, indent, minBreak int) ([]term.Cluster, 
 	if pos >= end {
 		return nil, end
 	}
-	for window := 2*width + 16; ; window *= 2 {
+	first := 2*width + 16
+	if b.byteAt(pos) == '\t' {
+		first = width/term.TabStop + 16 // likely more of them
+	}
+	for window := first; ; window *= 2 {
 		// Look at just enough text to fill the row.
 		hi := min(end, pos+window)
 		for k := 0; k < utf8.UTFMax-1 && hi < end && hi > pos+1 && !utf8.RuneStart(b.byteAt(hi)); k++ {

@@ -28,13 +28,35 @@ func SafeRune(r rune) rune {
 	case r == 0x7f:
 		return 0x2421
 	case r >= 0x80 && r <= 0x9f,
-		r >= 0x202a && r <= 0x202e, // bidirectional overrides
-		r >= 0x2066 && r <= 0x2069, // bidirectional isolates
+		r >= 0x202a && r <= 0x202e,            // bidirectional overrides
+		r >= 0x2066 && r <= 0x2069,            // bidirectional isolates
+		r == 0x200e, r == 0x200f, r == 0x061c, // direction marks
+		r == 0x200b, r >= 0x2060 && r <= 0x2064, // invisible
+		isTag(r),
 		r == 0x2028, r == 0x2029, r == 0xfeff:
 		return 0xfffd
 	}
 	return r
 }
+
+// isTag reports whether r is an invisible copy of an ASCII character. Only the
+// flags of England, Scotland and Wales use them.
+func isTag(r rune) bool { return r >= 0xe0000 && r <= 0xe007f }
+
+// mapUnsafe replaces each rune that SafeRune changes, except in such a flag.
+func mapUnsafe(s string, to func(rune) rune) string {
+	flag := false
+	return strings.Map(func(r rune) rune {
+		flag = r == 0x1f3f4 || flag && isTag(r)
+		if flag || SafeRune(r) == r {
+			return r
+		}
+		return to(r)
+	}, strings.ToValidUTF8(s, "\ufffd"))
+}
+
+// Strip removes what Safe would replace.
+func Strip(s string) string { return mapUnsafe(s, func(rune) rune { return -1 }) }
 
 // Safe applies SafeRune to all of s. Invalid UTF-8 becomes U+FFFD.
 // The result has as many runes as s. It must be given raw text, never text
@@ -42,7 +64,7 @@ func SafeRune(r rune) rune {
 func Safe(s string) string {
 	for i := 0; i < len(s); i++ {
 		if c := s[i]; c >= 0x7f || c < 0x20 && c != '\n' && c != '\t' {
-			return strings.Map(SafeRune, strings.ToValidUTF8(s, "\ufffd"))
+			return mapUnsafe(s, SafeRune)
 		}
 	}
 	return s
@@ -78,6 +100,29 @@ type Cluster struct {
 	Width      int    // cells taken by Text, always at least 1
 }
 
+// plain returns the length and the width of the first character of s if it is
+// one that joins only with special ones, or 0. A control character ends a
+// cluster too, except between \r and \n.
+func plain(s string) (n, width int) {
+	switch c := s[0]; {
+	case c == '\r' || c == '\n':
+		if len(s) > 1 && s[1] == '\n' || c == '\n' {
+			return 0, 0
+		}
+		return 1, 1
+	case c < 0x80:
+		return 1, 1
+	}
+	r, n := utf8.DecodeRuneInString(s)
+	switch {
+	case r >= 0x80 && r <= 0x9f, r >= 0xc0 && r <= 0x24f, r >= 0x400 && r <= 0x481: // C1, Latin, Cyrillic
+		return n, 1
+	case r >= 0x3041 && r <= 0x3096, r >= 0x30a1 && r <= 0x30fa, r >= 0x4e00 && r <= 0x9fff, r >= 0xac00 && r <= 0xd7a3:
+		return n, 2 // kana, Chinese characters, Hangul
+	}
+	return 0, 0
+}
+
 // Clusters splits one line, without its line ending, into the units a caret
 // moves over. startCol is the cell column where s begins, which decides how
 // wide its tabs are.
@@ -85,17 +130,27 @@ func Clusters(s string, startCol int) []Cluster {
 	out := make([]Cluster, 0, len(s))
 	col := startCol
 	for i := 0; i < len(s); {
-		n := 1
-		// A printable ASCII byte followed by another ASCII byte stands alone.
-		if c := s[i]; c < 0x20 || c > 0x7e || i+1 < len(s) && s[i+1] >= 0x80 {
+		// Two plain characters in a row never join, which is much faster to see
+		// than to look for clusters.
+		n, width := plain(s[i:])
+		if n == 0 {
 			n = len(firstCluster(s[i:]))
+		} else if i+n < len(s) {
+			if next, _ := plain(s[i+n:]); next == 0 {
+				n, width = len(firstCluster(s[i:])), 0
+			}
 		}
 		c := Cluster{Start: i, End: i + n, Text: s[i : i+n], Width: 1}
 		switch {
 		case c.Text == "\t":
 			c.Width = TabStop - col%TabStop
-			c.Text = strings.Repeat(" ", c.Width)
-		case n > 1 || s[i] < 0x20 || s[i] > 0x7e:
+			c.Text = "    "[:c.Width] // as long as TabStop
+		case width > 0:
+			c.Width = width
+			if s[i] < 0x20 || s[i] == 0x7f || s[i] == 0xc2 {
+				c.Text = Safe(c.Text)
+			}
+		default:
 			c.Text = Safe(c.Text)
 			c.Width = ansi.StringWidth(c.Text)
 			if c.Width < 1 { // a lone combining or zero-width character

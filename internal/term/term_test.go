@@ -1,6 +1,9 @@
 package term
 
 import (
+	"github.com/charmbracelet/x/ansi"
+	"github.com/rivo/uniseg"
+
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +28,56 @@ func TestSafeRemovesEveryControl(t *testing.T) {
 	}
 	if got := Safe("a\tb\nc漢"); got != "a\tb\nc漢" {
 		t.Fatalf("changed safe text: %q", got)
+	}
+}
+
+// TestInvisible hides nothing in names and copied code, but keeps the flags that
+// are made of invisible characters.
+func TestInvisible(t *testing.T) {
+	for _, r := range []rune{0x200b, 0x200e, 0x200f, 0x61c, 0x2060, 0x2064, 0xe0001, 0xe0041} {
+		in := "a" + string(r) + "b"
+		if got := Safe(in); got != "a\ufffdb" {
+			t.Errorf("%U: Safe gives %q", r, got)
+		}
+		if got := Strip(in); got != "ab" {
+			t.Errorf("%U: Strip gives %q", r, got)
+		}
+	}
+	scotland := "\U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f"
+	if Safe(scotland) != scotland || Strip("👩‍💻"+scotland) != "👩‍💻"+scotland {
+		t.Error("an emoji was damaged")
+	}
+}
+
+// TestPlain compares the shortcut for plain characters with the library.
+func TestPlain(t *testing.T) {
+	var some []string
+	for r := rune(1); r < 0xd7ff; r++ {
+		n, width := plain(string(r))
+		if n == 0 {
+			continue
+		}
+		if w := ansi.StringWidth(Safe(string(r))); w != width && r != '\t' {
+			t.Fatalf("%U is %d wide, not %d", r, w, width)
+		}
+		if r < 0x80 || r%97 == 0 {
+			some = append(some, string(r))
+		}
+	}
+	for _, a := range some {
+		for _, b := range some {
+			if a+b == "\r\n" {
+				continue
+			}
+			if got, _, _, _ := uniseg.FirstGraphemeClusterInString(a+b, -1); got != a {
+				t.Fatalf("%q and %q are one cluster", a, b)
+			}
+		}
+	}
+	for in, want := range map[string]int{"e\u0301": 1, "漢\ufe00": 1, "が\u3099x": 2, "é\u0301é": 2, "\r\n": 1, "한\u11a8": 1} {
+		if got := len(Clusters(in, 0)); got != want {
+			t.Errorf("%q has %d clusters, not %d", in, got, want)
+		}
 	}
 }
 

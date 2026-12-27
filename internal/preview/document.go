@@ -235,7 +235,7 @@ func (d *Document) margin() int { return (d.full - d.width) / 2 }
 // one with something to show, the heavy ones, and the footnotes.
 func (d *Document) prepare(ctx context.Context, emit func(*laid)) {
 	ix := d.ix
-	r := d.layout(ctx, budgetBase+budgetPerByte*len(ix.src))
+	r := d.layout(ctx, min(budgetBase+budgetPerByte*len(ix.src), budgetMost))
 	g := newGuard(ctx, len(ix.src))
 	d.sections = make([]section, 0, len(ix.parts)+2)
 	started := false
@@ -321,7 +321,7 @@ func (d *Document) notes(r *layout, g *guard) []placed {
 		if g.noteList == nil {
 			continue
 		}
-		r.src = ix.body[s.start:s.end:s.end]
+		r.src, r.start = ix.body[s.start:s.end:s.end], ix.offset(s.start)
 		r.lines = newLineIndex(r.src)
 		from := ix.lineAt(int(s.start))
 		for c := g.noteList.FirstChild(); c != nil; c = c.NextSibling() {
@@ -366,7 +366,7 @@ func (d *Document) fill(r *layout, g *guard, s *section) *laid {
 		return l
 	}
 	root := ix.parse(g, s.start, s.end)
-	r.src = ix.body[s.start:s.end:s.end]
+	r.src, r.start = ix.body[s.start:s.end:s.end], ix.offset(s.start)
 	r.lines = newLineIndex(r.src)
 	info := s.list // for the first list
 	at := 0        // start of the current block's first line
@@ -627,7 +627,8 @@ func (d *Document) links(i int) int {
 // two links, so it must not say yes for things that are common in plain text.
 func (ix *index) mayLink(src []byte) bool {
 	has := func(s string) bool { return bytes.Contains(src, []byte(s)) }
-	return has("](") || has("://") || has("www.") || hasMail(src) || hasScheme(src) || ix.hasRefs && ix.hasLabel(src)
+	return has("[ ]") || has("[x]") || has("[X]") || has("[\t]") || has("```") || has("~~~") || // boxes and code
+		has("](") || has("://") || has("www.") || hasMail(src) || hasScheme(src) || ix.hasRefs && ix.hasLabel(src)
 }
 
 // hasMail looks for an @ with a letter or digit after it and a character
@@ -688,6 +689,50 @@ func (ix *index) hasLabel(src []byte) bool {
 		}
 		src = src[end:]
 	}
+}
+
+// offset turns a position in the body into one in the file.
+func (ix *index) offset(pos int32) int { return len(ix.src) - len(ix.body) + int(pos) }
+
+// codeAt returns the text of the code block whose text starts at an offset of
+// the file, without the last line ending. It parses that part again.
+func (ix *index) codeAt(offset int32) (code string) {
+	defer func() {
+		if recover() != nil {
+			code = ""
+		}
+	}()
+	pos := offset - int32(ix.offset(0))
+	var piece stretch
+	if p := ix.partOf(pos); p != nil {
+		piece = stretch{p.start, p.end}
+	} else {
+		for _, n := range ix.notes {
+			if n.start <= pos && pos < n.end {
+				piece = n.stretch
+			}
+		}
+	}
+	if piece.end == 0 {
+		return ""
+	}
+	g := newGuard(context.Background(), len(ix.src))
+	roots := []ast.Node{ix.parse(g, piece.start, piece.end)}
+	if g.noteList != nil {
+		roots = append(roots, g.noteList)
+	}
+	src := ix.body[piece.start:piece.end:piece.end]
+	for _, root := range roots {
+		ast.Walk(root, func(n ast.Node, enter bool) (ast.WalkStatus, error) {
+			block, ok := n.(*ast.FencedCodeBlock)
+			if !ok || !enter || block.Lines().Len() == 0 || block.Lines().At(0).Start != int(pos-piece.start) {
+				return ast.WalkContinue, nil
+			}
+			code = lineText(block.Lines().Value(src))
+			return ast.WalkStop, nil
+		})
+	}
+	return code
 }
 
 // seek moves s.next in its direction to the first link from there on, wrapping

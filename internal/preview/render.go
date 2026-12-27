@@ -20,6 +20,7 @@ import (
 	"github.com/yuin/goldmark/text"
 
 	"rise/internal/picture"
+	"rise/internal/platform"
 	"rise/internal/term"
 )
 
@@ -34,7 +35,8 @@ const maxTextWidth = 100
 const (
 	budgetBase    = 40 << 20
 	budgetPerByte = 96
-	rowCost       = 32
+	budgetMost    = 256 << 20
+	rowCost       = 56
 	spanCost      = 32
 	clusterCost   = 40 // per byte of text that is not all ASCII
 )
@@ -50,10 +52,23 @@ type Options struct {
 	Pictures  *picture.Source // nil shows the text of images only
 }
 
+// link is anything that can be focused and clicked.
 type link struct {
 	url string
+	act action
+	pos int32 // for the other actions, a position in the file
 	row int32 // first row that shows it, relative to the block
 }
+
+type action uint8
+
+const (
+	actOpen action = iota
+	actTick        // the check box at pos
+	actCopy        // the code that starts at pos
+)
+
+func (l *link) same(o *link) bool { return l.url == o.url && l.act == o.act }
 
 // pic is an image that is not part of a line of text.
 type pic struct {
@@ -76,7 +91,7 @@ type block struct {
 
 // finish drops links that ended up with nothing to show, numbers the rest in
 // reading order, and records the row each one starts on.
-func (b *block) finish(urls []string) {
+func (b *block) finish(urls []link) {
 	if len(urls) == 0 {
 		return
 	}
@@ -87,7 +102,9 @@ func (b *block) finish(urls []string) {
 				continue
 			}
 			if ids[s.link] == 0 {
-				b.links = append(b.links, link{urls[s.link-1], int32(y)})
+				l := urls[s.link-1]
+				l.row = int32(y)
+				b.links = append(b.links, l)
 				ids[s.link] = int32(len(b.links))
 			}
 			r.spans[i].link = ids[s.link]
@@ -110,7 +127,8 @@ type layout struct {
 	digits int // width of the numbers of the next list, if known
 
 	base   int             // line where the current top-level block starts
-	links  []string        // targets in the current top-level block
+	start  int             // where src starts in the file
+	links  []link          // in the current top-level block
 	langs  []string        // see block
 	pics   []pic           // see block
 	source *picture.Source // where pictures come from; nil for text only
@@ -253,9 +271,9 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 		s := plainSpan(r.rule, sRule)
 		return []row{{spans: []span{s}, w: s.w, line: line, num: true}}
 	case *ast.FencedCodeBlock:
-		return r.code(n.Lines(), string(n.Language(r.src)), width, line)
+		return r.code(n.Lines(), string(n.Language(r.src)), width, line, n.Lines().Len() > 0 && !r.plain)
 	case *ast.CodeBlock:
-		return r.code(n.Lines(), "", width, line)
+		return r.code(n.Lines(), "", width, line, false)
 	case *ast.HTMLBlock:
 		rows := r.verbatim(n.Lines(), width, sMuted)
 		if n.HasClosure() {
@@ -305,8 +323,15 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 // hang puts a marker before content that is indented to line up after it.
 // Without room for that, the content keeps the full width.
 func (r *layout) hang(marker string, width int, line int32, content func(width int) []row) []row {
-	m := plainSpan(marker, sAccent)
-	mw := int(m.w)
+	return r.hangSpans([]span{plainSpan(marker, sAccent)}, width, line, content)
+}
+
+func (r *layout) hangSpans(m []span, width int, line int32, content func(width int) []row) []row {
+	mw, marker := 0, ""
+	for _, s := range m {
+		mw += int(s.w)
+		marker += s.text
+	}
 	if width-mw >= r.min {
 		r.hung++
 		rows := content(width - mw)
@@ -314,11 +339,11 @@ func (r *layout) hang(marker string, width int, line int32, content func(width i
 		if len(rows) == 0 {
 			rows = []row{{line: line, num: true}}
 		}
-		return prefix(rows, []span{m}, []span{spaces(mw)})
+		return prefix(rows, m, []span{spaces(mw)})
 	}
 	rows := content(width)
 	if len(rows) > 0 && int(rows[0].w)+mw <= width {
-		return append(prefix(rows[:1:1], []span{m}, nil), rows[1:]...)
+		return append(prefix(rows[:1:1], m, nil), rows[1:]...)
 	}
 	return append(r.hardWrap(strings.TrimRight(marker, " "), width, sAccent, line), rows...)
 }
@@ -365,7 +390,7 @@ func lineText(b []byte) string {
 
 // code draws a frame open on the right, so that code is recognizable without
 // color. A dotted edge marks rows that continue a long line.
-func (r *layout) code(lines *text.Segments, label string, width int, line int32) []row {
+func (r *layout) code(lines *text.Segments, label string, width int, line int32, canCopy bool) []row {
 	framed := width-2 >= r.min
 	var out []row
 	id := int32(0)
@@ -388,6 +413,11 @@ func (r *layout) code(lines *text.Segments, label string, width int, line int32)
 		}
 		out = r.hardWrap(top, width, sMuted, line)[:1]
 		out[0].num = false
+		if s := plainSpan("[copy]", sLink); canCopy && int(out[0].w+1+s.w) <= width {
+			s.link = r.action(actCopy, lines.At(0).Start)
+			out[0].spans = append(out[0].spans, spaces(1), s)
+			out[0].w += 1 + s.w
+		}
 	}
 	if !framed {
 		return append(out, colored(r.verbatim(lines, width, sCode))...)
@@ -457,17 +487,21 @@ func (r *layout) list(n *ast.List, width, depth int) []row {
 			marker = fmt.Sprintf("%*d%c ", digits, num, n.Marker)
 			num++
 		}
+		markers := []span{plainSpan(marker, sAccent)}
 		if box := taskBox(c); box != nil {
-			if !n.IsOrdered() {
-				marker = ""
-			}
+			mark := plainSpan("[ ]", sAccent)
 			if box.IsChecked {
-				marker += "[x] "
-			} else {
-				marker += "[ ] "
+				mark.text = "[x]"
+			}
+			if at := r.boxAt(c.FirstChild()); at >= 0 && !r.plain {
+				mark.link = r.action(actTick, at)
+			}
+			markers = []span{mark, plainSpan(" ", sAccent)}
+			if n.IsOrdered() {
+				markers = append([]span{plainSpan(marker, sAccent)}, markers...)
 			}
 		}
-		rows := r.hang(marker, width, line, func(w int) []row {
+		rows := r.hangSpans(markers, width, line, func(w int) []row {
 			return r.blocks(c, w, n.IsTight, depth+1)
 		})
 		if !n.IsTight && len(out) > 0 {
@@ -486,6 +520,28 @@ func taskBox(item ast.Node) *east.TaskCheckBox {
 		return box
 	}
 	return nil
+}
+
+// boxAt returns where the check box at the start of n is, or -1.
+func (r *layout) boxAt(n ast.Node) int {
+	if n.Lines().Len() == 0 {
+		return -1
+	}
+	i := n.Lines().At(0).Start
+	for i < len(r.src) && (r.src[i] == ' ' || r.src[i] == '\t') {
+		i++
+	}
+	if i+2 < len(r.src) && r.src[i] == '[' && r.src[i+2] == ']' {
+		return i
+	}
+	return -1
+}
+
+// action adds something other than a link to an address.
+func (r *layout) action(act action, pos int) int32 {
+	r.charge(rowCost)
+	r.links = append(r.links, link{act: act, pos: int32(r.start + pos)})
+	return int32(len(r.links))
 }
 
 func (r *layout) definitions(n ast.Node, width, depth int) []row {
@@ -660,9 +716,13 @@ func (in *inliner) node(n ast.Node, sty style, link int32) {
 			url = "mailto:" + url
 		}
 		// The text is the address itself, so nothing is hidden.
-		r.links = append(r.links, url)
+		r.links = append(r.links, linkTo([]byte(url)))
 		in.add(n.Label(r.src), sty|sLink, int32(len(r.links)))
 	case *ast.Image:
+		if dest := unescape(n.Destination); platform.MediaKind(string(dest)) != "" {
+			in.media(n, dest, sty, link)
+			return
+		}
 		in.str("[image: ", sty|sAccent, link)
 		in.children(n, sty|sAccent, link)
 		in.str("]", sty|sAccent, link)
@@ -698,12 +758,35 @@ func (in *inliner) link(n ast.Node, dest []byte, sty style) {
 	var id int32
 	if len(dest) > 0 {
 		in.r.charge(len(dest))
-		in.r.links = append(in.r.links, string(dest))
+		in.r.links = append(in.r.links, link{url: string(dest)})
 		id = int32(len(in.r.links))
 	}
 	start := len(in.buf)
 	in.children(n, sty|sLink, id)
 	if !bytes.Equal(in.buf[start:], dest) {
+		in.target(dest, sty, id)
+	}
+}
+
+// media shows a video or a sound as a line that opens it in another program.
+func (in *inliner) media(n ast.Node, dest []byte, sty style, id int32) {
+	if in.r.stopped() || !in.r.room(len(dest)) {
+		return
+	}
+	if id == 0 {
+		in.r.charge(len(dest))
+		in.r.links = append(in.r.links, link{url: string(dest)})
+		id = int32(len(in.r.links))
+	}
+	in.str("▶ ", sty|sAccent, id)
+	start := len(in.buf)
+	in.children(n, sty|sLink, id)
+	named := len(in.buf) > start
+	if !named {
+		in.add(dest, sty|sLink, id)
+	}
+	in.str(" · "+platform.MediaKind(string(dest)), sty|sMuted, id)
+	if named {
 		in.target(dest, sty, id)
 	}
 }

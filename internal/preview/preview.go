@@ -11,8 +11,25 @@ import (
 )
 
 // OpenLinkMsg asks for a link to be opened. URL is the raw target from the
-// file; the receiver decides whether it is safe.
-type OpenLinkMsg struct{ URL string }
+// file; the receiver decides whether it is safe. From is the view it was
+// clicked in, since another one may be on the screen by now.
+type OpenLinkMsg struct {
+	URL  string
+	From *Preview
+}
+
+// TickMsg asks for the check box at a byte offset of the rendered text to be
+// turned on or off.
+type TickMsg struct {
+	Offset int
+	From   *Preview
+}
+
+// CopyMsg asks for the text of a code block to be copied.
+type CopyMsg struct {
+	Text string
+	From *Preview
+}
 
 // SeekMsg goes on with a search for the next link that takes longer than one
 // key press may. Pass it to Update. It does nothing when it comes too late or
@@ -106,10 +123,10 @@ func (p *Preview) ContentWidth() int {
 func (p *Preview) SetDocument(d *Document) {
 	p.search = search{}
 	old, oldTop := p.doc, p.top
-	url := ""
+	var focus link
 	if old != nil {
 		if l, _ := old.link(p.focus); l != nil {
-			url = l.url
+			focus = *l
 		}
 	}
 	p.doc, p.styles = d, nil
@@ -121,7 +138,7 @@ func (p *Preview) SetDocument(d *Document) {
 		return
 	}
 	if p.focus != noFocus {
-		if l, _ := d.link(p.focus); l == nil || l.url != url {
+		if l, _ := d.link(p.focus); l == nil || !l.same(&focus) {
 			p.focus = noFocus
 		}
 	}
@@ -211,7 +228,7 @@ func (p *Preview) Update(msg tea.Msg) tea.Cmd {
 		case "enter":
 			// Only a link the user can see may be opened.
 			if l, at := p.doc.link(p.focus); l != nil && p.visible(at) {
-				return open(l.url)
+				return p.follow(l)
 			}
 		}
 	case tea.MouseWheelMsg:
@@ -230,14 +247,27 @@ func (p *Preview) Update(msg tea.Msg) tea.Cmd {
 		if id := p.linkUnder(msg.X, msg.Y); id != noFocus {
 			p.focus = id
 			l, _ := p.doc.link(id)
-			return open(l.url)
+			return p.follow(l)
 		}
 	}
 	return nil
 }
 
-func open(url string) tea.Cmd {
-	return func() tea.Msg { return OpenLinkMsg{URL: url} }
+// follow does what l is for.
+func (p *Preview) follow(l *link) tea.Cmd {
+	d, at := p.doc, *l
+	return func() tea.Msg {
+		switch at.act {
+		case actTick:
+			return TickMsg{int(at.pos), p}
+		case actCopy:
+			if code := d.ix.codeAt(at.pos); code != "" {
+				return CopyMsg{code, p}
+			}
+			return nil
+		}
+		return OpenLinkMsg{URL: at.url, From: p}
+	}
 }
 
 func (p *Preview) visible(at place) bool {

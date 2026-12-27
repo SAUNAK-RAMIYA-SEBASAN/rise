@@ -3,9 +3,12 @@ package preview
 import (
 	"bytes"
 	"image"
+	"strconv"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yuin/goldmark/ast"
+
+	"rise/internal/platform"
 )
 
 // This file lays out and shows images. Only an image that is not part of a
@@ -60,7 +63,7 @@ func (r *layout) pictures(n ast.Node, width int, line int32) ([]row, bool) {
 				}
 				in.node(c, 0, 0)
 				if notes[i] != "" {
-					in.str(" not shown: "+notes[i], sMuted, 0)
+					in.str(notes[i], sMuted, 0)
 				}
 			}
 		}), width)...)
@@ -84,7 +87,16 @@ func (r *layout) pictures(n ast.Node, width int, line int32) ([]row, bool) {
 		}
 		if p.known.Width == 0 {
 			r.pics = append(r.pics, p)
-			text, notes = append(text, c), append(notes, p.known.Problem)
+			note := p.known.Problem
+			switch media := platform.MediaKind(target) != ""; {
+			case p.known.Bytes > 0:
+				note = " · " + size(p.known.Bytes)
+			case note != "" && media:
+				note = " · " + note
+			case note != "":
+				note = " not shown: " + note
+			}
+			text, notes = append(text, c), append(notes, note)
 			continue
 		}
 		flush()
@@ -108,7 +120,7 @@ func (r *layout) pictures(n ast.Node, width int, line int32) ([]row, bool) {
 				return
 			}
 			r.charge(len(dest))
-			r.links = append(r.links, string(dest))
+			r.links = append(r.links, linkTo(dest))
 			id := int32(len(r.links))
 			start := len(in.buf)
 			in.children(img, sLink, id)
@@ -121,6 +133,18 @@ func (r *layout) pictures(n ast.Node, width int, line int32) ([]row, bool) {
 	}
 	flush()
 	return out, true
+}
+
+func linkTo(dest []byte) link { return link{url: string(dest)} }
+
+func size(n int64) string {
+	switch {
+	case n < 1<<20:
+		return strconv.FormatInt((n+1023)>>10, 10) + " KB"
+	case n < 1<<30:
+		return strconv.FormatInt((n+1<<19)>>20, 10) + " MB"
+	}
+	return strconv.FormatFloat(float64(n)/(1<<30), 'f', 1, 64) + " GB"
 }
 
 // forgetPictures drops the layouts that are based on something else than what
@@ -185,7 +209,7 @@ func (p *Preview) PicturesChanged() {
 		return
 	}
 	if focus != nil {
-		if l, _ := d.link(p.focus); l == nil || l.url != focus.url {
+		if l, _ := d.link(p.focus); l == nil || !l.same(focus) {
 			p.focus = noFocus
 		}
 	}

@@ -22,6 +22,11 @@ const (
 	maxDelims     = 1000    // emphasis-like markers or brackets in one block
 	maxHTMLFails  = 1000    // "<" that turned out not to be a tag, per block
 	maxFootnotes  = 5000    // definitions in one document
+	maxTerms      = 100000  // descriptions in definition lists, in one document
+	maxInlines    = 200000  // links, code spans, curly quotes and so on in one part
+	maxBlocks     = 200000  // containers in one top-level block or list item
+	maxLines      = 100000  // lines of one before it is cut in two
+	maxParagraph  = 1 << 20 // bytes of a paragraph before it is cut in two
 	fewCells      = 250000  // table cells any document may have; see newGuard
 	maxCells      = 600000  // table cells the largest document may have
 	maxBadTargets = 50e6    // bytes read for broken link targets, per document
@@ -46,6 +51,10 @@ type guard struct {
 	brackets    int
 	htmlFails   int
 	footnotes   int
+	terms       int
+	inlines     int // in this part
+	blocks      int // since the last top-level block or item started
+	blockLines  int
 	cells       int // table cells so far
 	maxCells    int
 	badTargets  int // bytes read for link targets that never end
@@ -165,10 +174,13 @@ type limited struct {
 func (l limited) Parse(parent ast.Node, block text.Reader, pc parser.Context) ast.Node {
 	g := guardOf(pc)
 	g.check() // one call can read the whole block, so do not wait for tick
-	if !l.allow(g) {
+	if g.inlines >= maxInlines || !l.allow(g) {
 		return nil
 	}
 	n := l.InlineParser.Parse(parent, block, pc)
+	if n != nil {
+		g.inlines++
+	}
 	l.seen(g, n != nil)
 	return n
 }
@@ -229,6 +241,11 @@ func (r quickReader) Value(seg text.Segment) []byte {
 	return r.Reader.Value(seg)
 }
 
+// counted only applies the limit that all inline parsers share.
+func counted(p parser.InlineParser) parser.InlineParser {
+	return limited{p, func(*guard) bool { return true }, func(*guard, bool) {}}
+}
+
 func limitDelims(p parser.InlineParser) parser.InlineParser {
 	return limited{p,
 		func(g *guard) bool { return g.delims < maxDelims },
@@ -250,13 +267,33 @@ func (n nested) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Nod
 	if open > keepBlocks && g.deepSteps > maxDeepSteps {
 		return nil, parser.NoChildren
 	}
-	return n.BlockParser.Open(parent, r, pc)
+	top := parent.Kind() == ast.KindDocument
+	if !top && g.blocks > maxBlocks {
+		return nil, parser.NoChildren
+	}
+	node, state := n.BlockParser.Open(parent, r, pc)
+	if node != nil {
+		if g.blocks++; top {
+			g.fresh()
+		}
+	}
+	return node, state
 }
 
-// Continue closes deep containers once passing through them has taken too
+// fresh starts counting again. A part of the index can start only here, so both
+// passes count the same.
+func (g *guard) fresh() { g.blocks, g.blockLines = 0, 0 }
+
+// Continue also cuts a very long block in two, since a part is parsed as a
+// whole, and its tree takes hundreds of bytes for each line. It closes deep containers once passing through them has taken too
 // long: goldmark asks every open block about every line, even a blank one.
 func (n nested) Continue(node ast.Node, r text.Reader, pc parser.Context) parser.State {
 	open, g := pc.OpenedBlocks(), guardOf(pc)
+	if p := node.Parent(); p != nil && p.Kind() == ast.KindDocument {
+		if g.blockLines++; g.blockLines > maxLines {
+			return parser.Close
+		}
+	}
 	if len(open) > deepBlocks {
 		g.deepSteps++
 	}
@@ -342,6 +379,14 @@ func (n *noteMark) Dump(src []byte, level int) { ast.DumpHelper(n, src, level, n
 // block, and keep the block from taking memory.
 type listItems struct{ parser.BlockParser }
 
+func (l listItems) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	n, state := l.BlockParser.Open(parent, r, pc)
+	if n != nil && parent.Parent() != nil && parent.Parent().Kind() == ast.KindDocument {
+		guardOf(pc).fresh()
+	}
+	return n, state
+}
+
 func (l listItems) Close(n ast.Node, r text.Reader, pc parser.Context) {
 	l.BlockParser.Close(n, r, pc)
 	if g := guardOf(pc); g.rec != nil {
@@ -349,13 +394,78 @@ func (l listItems) Close(n ast.Node, r text.Reader, pc parser.Context) {
 	}
 }
 
+// definitions refuses a list after too many descriptions.
+type definitions struct{ parser.BlockParser }
+
+func (d definitions) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	if _, seg := r.Position(); guardOf(pc).pastTerms(seg.Start) {
+		return nil, parser.NoChildren
+	}
+	return d.BlockParser.Open(parent, r, pc)
+}
+
+// pastTerms reports whether text at pos is after the last description. The full
+// parse must stop at the same place as the index pass.
+func (g *guard) pastTerms(pos int) bool {
+	if g.rec == nil {
+		return g.base+pos >= g.ix.termLimit
+	}
+	if g.terms >= maxTerms {
+		g.rec.termLimit = min(g.rec.termLimit, pos)
+	}
+	return pos >= g.rec.termLimit
+}
+
 type descriptions struct{ parser.BlockParser }
+
+func (d descriptions) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	g := guardOf(pc)
+	if _, seg := r.Position(); g.pastTerms(seg.Start) {
+		return nil, parser.NoChildren
+	}
+	n, state := d.BlockParser.Open(parent, r, pc)
+	if n != nil {
+		g.terms++
+		if parent.Parent() != nil && parent.Parent().Kind() == ast.KindDocument {
+			g.fresh()
+		}
+	}
+	return n, state
+}
 
 func (d descriptions) Close(n ast.Node, r text.Reader, pc parser.Context) {
 	d.BlockParser.Close(n, r, pc)
 	if g := guardOf(pc); g.rec != nil {
 		g.rec.definitionClosed(n)
 	}
+}
+
+// newParagraphs cuts a very long paragraph in two by starting another one. A
+// paragraph cannot just refuse a line: goldmark would leave that line out.
+type newParagraphs struct{ parser.BlockParser }
+
+func (p newParagraphs) CanInterruptParagraph() bool { return true }
+func (p newParagraphs) CanAcceptIndentedLine() bool { return true }
+
+func (p newParagraphs) Open(parent ast.Node, r text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	last := pc.LastOpenedBlock().Node
+	if last == nil || last.Kind() != ast.KindParagraph {
+		return nil, parser.NoChildren
+	}
+	lines := last.Lines()
+	k := lines.Len()
+	if k < 2 || k < maxLines && lines.At(k-1).Stop-lines.At(0).Start <= maxParagraph {
+		return nil, parser.NoChildren
+	}
+	if rule := lines.At(1); len(bytes.Trim(rule.Value(r.Source()), "|:- \t\r\n")) == 0 {
+		return nil, parser.NoChildren // a table
+	}
+	_, seg := r.Position()
+	n, state := p.BlockParser.Open(parent, r, pc)
+	if g := guardOf(pc); n != nil && g.rec != nil && parent.Kind() == ast.KindDocument {
+		g.rec.cutAt[bytes.LastIndexByte(r.Source()[:seg.Start], '\n')+1] = true
+	}
+	return n, state
 }
 
 type headings struct{ parser.BlockParser }
@@ -410,10 +520,14 @@ func (footnoteLinks) Parse(parent ast.Node, block text.Reader, pc parser.Context
 	}
 	number := g.ix.notes[i].number
 	if g.numbering {
-		g.ix.noteLink(i, parent, g.base)
+		g.ix.noteLink(i, parent, g.base) // also past the limit, or the note would be shown nowhere
 	} else if number == 0 {
 		return nil // no link was here when the notes were numbered
 	}
+	if g.inlines >= maxInlines {
+		return nil
+	}
+	g.inlines++
 	if line[0] == '!' {
 		parent.AppendChild(parent, ast.NewTextSegment(text.NewSegment(seg.Start, seg.Start+1)))
 	}
@@ -823,7 +937,7 @@ func blockParsers() parser.Option {
 	p := util.Prioritized
 	return parser.WithBlockParsers(
 		p(headings{parser.NewSetextHeadingParser()}, 100),
-		p(nested{extension.NewDefinitionListParser()}, 101),
+		p(nested{definitions{extension.NewDefinitionListParser()}}, 101),
 		p(descriptions{extension.NewDefinitionDescriptionParser()}, 102),
 		p(parser.NewThematicBreakParser(), 200),
 		p(nested{parser.NewListParser()}, 300),
@@ -835,7 +949,8 @@ func blockParsers() parser.Option {
 		p(nested{parser.NewBlockquoteParser()}, 800),
 		p(parser.NewHTMLBlockParser(), 900),
 		p(nested{footnoteBlocks{extension.NewFootnoteBlockParser()}}, 999),
-		p(parser.NewParagraphParser(), 1000),
+		p(newParagraphs{parser.NewParagraphParser()}, 1000),
+		p(parser.NewParagraphParser(), 1001),
 	)
 }
 
@@ -866,20 +981,18 @@ var markdown = sync.OnceValue(func() parser.Parser {
 		extension.LeftAngleQuote:   nil,
 		extension.RightAngleQuote:  nil,
 	})
-	always := func(*guard) bool { return true }
-	ignore := func(*guard, bool) {}
 	return parser.NewParser(
 		blockParsers(),
 		parser.WithInlineParsers(
 			p(inlineGuard{}, -1),
 			p(extension.NewTaskCheckBoxParser(), 0),
-			p(parser.NewCodeSpanParser(), 100),
+			p(counted(parser.NewCodeSpanParser()), 100),
 			p(footnoteLinks{}, 101),
-			p(inlineMath{}, 150),
+			p(counted(inlineMath{}), 150),
 			p(limited{links{parser.NewLinkParser()},
 				func(g *guard) bool { return g.brackets < maxDelims },
 				func(g *guard, _ bool) { g.brackets++ }}, 200),
-			p(parser.NewAutoLinkParser(), 300),
+			p(counted(parser.NewAutoLinkParser()), 300),
 			p(limited{parser.NewRawHTMLParser(),
 				func(g *guard) bool { return g.htmlFails < maxHTMLFails },
 				func(g *guard, matched bool) {
@@ -887,12 +1000,13 @@ var markdown = sync.OnceValue(func() parser.Parser {
 						g.htmlFails++
 					}
 				}}, 400),
-			p(scripts{}, 450),
+			p(counted(scripts{}), 450),
 			p(limitDelims(parser.NewEmphasisParser()), 500),
 			p(limitDelims(&pairs{'~', func() ast.Node { return east.NewStrikethrough() }}), 500),
 			p(limitDelims(&pairs{'=', func() ast.Node { return &markNode{} }}), 500),
-			p(extension.NewLinkifyParser(), 999),
-			p(limited{extension.NewTypographerParser(quotes), always, ignore}, 9999),
+			p(counted(extension.NewLinkifyParser()), 999),
+			p(limited{extension.NewTypographerParser(quotes),
+				func(*guard) bool { return true }, func(*guard, bool) {}}, 9999),
 		),
 		paragraphTransformers(),
 		parser.WithASTTransformers(p(extension.NewTableASTTransformer(), 0)),

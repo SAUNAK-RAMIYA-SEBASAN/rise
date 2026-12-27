@@ -26,7 +26,7 @@ func TestSearchInSteps(t *testing.T) {
 	old := seekLimit
 	defer func() { seekLimit = old }()
 	seekLimit = -time.Second
-	src := "[a](/1)\n\n[ref]: /x\n\n" + strings.Repeat("- [ ] a task\n", 20000) + "\n[b](/2)\n\n[c](/3)\n"
+	src := "[a](/1)\n\n[ref]: /x\n\n" + strings.Repeat("- [y] an item\n", 20000) + "\n[b](/2)\n\n[c](/3)\n"
 	tab, back := tea.KeyPressMsg{Code: tea.KeyTab}, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
 	start := func() *Preview {
 		p := newView(t, src, 60, 10)
@@ -158,7 +158,9 @@ func TestMayLink(t *testing.T) {
 	ix := renderDoc(t, "[ref]: /x\n[x]: /y", 40, nil).ix
 	for src, want := range map[string]bool{
 		"- [ ] a\n- [X] b [^1] [other] [[wiki]]": true, // because of [x]
-		"- [ ] a [^1] [other] [[wiki]]":          false,
+		"- [y] a [^1] [other] [[wiki]]":          false,
+		"- [ ] a":                                true,
+		"~~~\na":                                 true,
 		"a @ b, @name, (@x) a@ b":                false,
 		"a@b.c":                                  true,
 		"<b>x: y</b> a < b: c":                   false,

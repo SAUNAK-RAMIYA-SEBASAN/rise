@@ -73,6 +73,7 @@ type index struct {
 	notes     []note
 	noteOf    map[string]int32
 	noteLimit int     // offset from which footnote definitions are text
+	termLimit int     // offset from which descriptions are text
 	order     []int32 // the notes that are shown, by number
 	headings  []headingAt
 	refs      parser.Context
@@ -102,9 +103,10 @@ type recorder struct {
 
 	last    int // start of the last block
 	prev    ast.NodeKind
-	open    bool // the last part has no end yet
-	sealed  bool // nothing may join the last part
-	pending int  // start of link definitions that belong to the next block, or -1
+	open    bool         // the last part has no end yet
+	sealed  bool         // nothing may join the last part
+	cutAt   map[int]bool // where a very long paragraph was cut in two
+	pending int          // start of link definitions that belong to the next block, or -1
 }
 
 func buildIndex(ctx context.Context, src string, target int) *index {
@@ -114,13 +116,13 @@ func buildIndex(ctx context.Context, src string, target int) *index {
 	if end > front {
 		ix.bodyLine = bytes.Count(ix.src[:end], []byte{'\n'})
 	}
-	ix.noteLimit = len(ix.body)
+	ix.noteLimit, ix.termLimit = len(ix.body), len(ix.body)
 	ix.lines = newLineIndex(ix.body)
 
 	g := newGuard(ctx, len(ix.src))
 	pc := parser.NewContext()
 	pc.Set(guardKey, g)
-	r := &recorder{index: ix, target: target, pc: pc, lists: map[ast.Node]*listState{}, pending: -1}
+	r := &recorder{index: ix, target: target, pc: pc, lists: map[ast.Node]*listState{}, cutAt: map[int]bool{}, pending: -1}
 	g.rec = r
 	r.root = indexParser().Parse(&guardReader{text.NewReader(ix.body), g, pc}, parser.WithContext(pc))
 	r.prune(0)
@@ -237,10 +239,11 @@ func (pieceContext) AddReference(parser.Reference) {}
 // parse returns the full tree of a piece of the body. Positions in it count
 // from start. The guard may be used for one piece after another.
 func (ix *index) parse(g *guard, start, end int32) ast.Node {
-	g.ix, g.base, g.noMathUntil, g.noteList = ix, int(start), 0, nil
+	g.ix, g.base, g.noMathUntil, g.noteList, g.inlines = ix, int(start), 0, nil, 0
 	pc := pieceContext{parser.NewContext(), ix.refs}
 	pc.Set(guardKey, g)
 	// The capacity ends with the piece, so nothing can write past it.
+	g.fresh()
 	return markdown().Parse(&guardReader{text.NewReader(ix.body[start:end:end]), g, pc}, parser.WithContext(pc))
 }
 
@@ -293,7 +296,7 @@ func (r *recorder) record(n ast.Node) {
 	// Without a blank line between them, the text after a paragraph or a link
 	// definition can mean something else when it stands alone.
 	free := kind == ast.KindList || r.prev != ast.KindParagraph && r.prev != ast.KindLinkReferenceDefinition ||
-		blankBefore(r.body, at)
+		blankBefore(r.body, at) || r.cutAt[at]
 	r.last, r.prev = at, kind
 
 	h, _ := n.(*ast.Heading)

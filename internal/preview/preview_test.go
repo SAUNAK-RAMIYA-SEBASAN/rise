@@ -57,7 +57,14 @@ func opened(cmd tea.Cmd) string {
 	if cmd == nil {
 		return ""
 	}
-	return cmd().(OpenLinkMsg).URL
+	switch msg := cmd().(type) {
+	case OpenLinkMsg:
+		return msg.URL
+	case CopyMsg:
+		return "copy"
+	default:
+		panic(msg)
+	}
 }
 
 func checkSize(t *testing.T, p *Preview, width, height int) {

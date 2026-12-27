@@ -18,6 +18,7 @@ type Picture struct {
 	Image         *image.RGBA // nil if it cannot be shown, or was dropped to save memory
 	Width, Height int         // in pixels, before scaling; 0 if it cannot be shown
 	Problem       string      // why, unless that is obvious
+	Bytes         int64       // the size of a video or sound, which is never read
 }
 
 type key struct{ dir, target string }
@@ -123,7 +124,11 @@ func (s *Source) Load(target string) {
 	next := &entry{boxW: max(s.Width, 1), boxH: max(s.Height, 1)}
 	path, problem := s.resolve(target)
 	next.Problem = problem
-	if path != "" {
+	if platform.MediaKind(target) != "" {
+		if info, err := os.Lstat(path); path != "" && err == nil {
+			next.Bytes = max(info.Size(), 1)
+		}
+	} else if path != "" {
 		if info, err := os.Stat(path); err == nil {
 			next.size, next.mod = info.Size(), info.ModTime()
 		}
@@ -154,15 +159,19 @@ func (s *Source) resolve(target string) (path, problem string) {
 	if s.Dir == "" {
 		return "", "save this file first"
 	}
-	path, err := platform.LocalImage(s.Dir, target)
+	find, kind := platform.LocalImage, "images"
+	if platform.MediaKind(target) != "" {
+		find, kind = platform.LocalMedia, "files"
+	}
+	path, err := find(s.Dir, target)
 	switch err {
 	case nil:
 		return path, ""
 	case platform.ErrUnsafeLink:
-		if name, _, _ := strings.Cut(target, "?"); !platform.IsImageName(name) {
+		if name, _, _ := strings.Cut(target, "?"); kind == "images" && !platform.IsImageName(name) {
 			return "", errKind.Error()
 		}
-		return "", "only images with a relative path are shown"
+		return "", "only " + kind + " with a relative path are " + map[string]string{"images": "shown", "files": "opened"}[kind]
 	}
 	return "", "not found"
 }

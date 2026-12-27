@@ -72,7 +72,8 @@ func (s *state) push(box int) {
 type marker struct {
 	start, end int
 	quote      bool
-	box        int // where the task box starts, or 0
+	opens      bool // a quote that starts on this line
+	box        int  // where the task box starts, or 0
 }
 
 // columns reads the start of a line. col can be inside a tab that is only
@@ -184,7 +185,7 @@ func (s state) next(text string, marks *[]marker) (state, lineKind, int) {
 		room := int(s.depth) < maxDepth
 		if rest[0] == '>' && room {
 			c.quote(cols, at)
-			add(marker{start: at, end: c.i, quote: true})
+			add(marker{start: at, end: c.i, quote: true, opens: true})
 			s.push(0)
 			para, lazy = false, false
 			continue
