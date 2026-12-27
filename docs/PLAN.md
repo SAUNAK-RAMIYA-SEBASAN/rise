@@ -21,7 +21,7 @@
 - **Local images (added):** PNG, JPG/JPEG, WebP, SVG and GIF (first frame), scaled to fit. Bubble Tea 2.4 draws them itself (`View.Images`): sharp where the terminal supports it, otherwise coarse colored blocks, or alt text if you prefer. Images keep their own colors, the one exception to the 16-color rule.
 - **Image safety:** local files only, with file-size and pixel limits checked before decoding. Web addresses and Windows network paths (`\\server\...`) never load, since they can reveal you to a server; those show alt text.
 - **Safety:** atomic saves, unsaved-changes prompts, reload/keep on disk change, crash recovery. Auto-save is optional and off by default.
-- **Privacy:** HTML shown as text, no remote images, web/mail links open outside, relative links open only existing Markdown/text files in rise, and from wave 5 video and audio in your own player. We also strip terminal escape codes from files, which could otherwise control your terminal.
+- **Privacy:** HTML shown as text, no remote images, web/mail links open outside, relative links open only existing Markdown/text files in rise, and video and audio in your own player. We also strip terminal escape codes from files, which could otherwise control your terminal.
 - **Interface:** outline, scrollbar, status bar.
 
 ## Your features: change to fit a terminal
@@ -87,7 +87,7 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - **Wave 2, step 4:** lead plus the same two workers.
 - **Waves 3 to 5, steps 5, 6 and 7:** one agent each, because the work sits in the same files. The lead builds them, and one reviewer in its own pane checks the result.
 
-## Known limits after wave 4
+## Known limits after wave 5
 - **Pictures:** only images on a line of their own become pictures. Images inside a sentence, a table, a footnote or a block larger than 16 KB show their text. So do HTML `<img>` tags and absolute paths. Animated GIFs show the first frame.
 - **SVG:** embedded pictures and HTML, patterns, arrow heads made with markers, text along a line and letters outside the built-in fonts are not drawn. Such a file shows its text and the reason. Shadows and other filters are left out. Text uses the built-in Go fonts, so it looks a little different than in a browser.
 - **Coarse pictures:** terminals without image support get colored blocks. With `NO_COLOR` those would show nothing, so the text is shown.
@@ -100,6 +100,12 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - **Code colors:** only the first screen with a long code block can lag (about 40 ms for 4 KB of Python). Blocks that take over 50 ms stay in one color. Loading chroma adds about 35 ms to every start.
 - **Edit colors** look at one line at a time, so emphasis or a link that goes on in the next line is not colored.
 - The outline lists the first 5,000 headings.
+- **Dropped files:** only terminals that paste the path of a dropped file, and only Markdown and text files on this computer.
+- **Piped text** is not kept when rise ends, unless you save it. Windows PowerShell 5 damages letters outside plain English before rise gets them; the README has the fix.
+- **Aligning a table** does nothing when one very long cell would fill the file with spaces, above 5,000 rows, when a row ends in an escaped bar, or when the table starts on the line of a definition. It also does nothing if a line above that cannot be aligned may belong to the same table.
+- **Video and audio** in HTML tags such as `<video>` are shown as text.
+- **Huge blocks in Preview:** a single paragraph, quote or list item is cut in two after 1 MB or 100,000 lines. Files made to waste memory can still take several hundred MB for a while, and a file that is one 10 MB line of tabs or unusual characters up to 10 seconds to open.
+- The released programs are not signed, so Windows and macOS warn about them once.
 - Settings changed by another program apply at the next start, or at once if the settings file is open in rise.
 - **One enormous line:** a line of several MB that is not plain English text is slow to open and to resize (2 s for 5 MB). Normal files are not affected.
 - Extreme documents end with "Preview stops here" or show markup as text. The limits are in `internal/preview`.
@@ -118,7 +124,13 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - **Pictures:** loaded one at a time in the background, first what is on the screen, then a page around it. Limits: 20 MB per file, 24 million pixels, 200 MB while decoding, 100 scans in a JPEG. Only a copy that fits the window is kept, 32 MB in total. An image that cannot be shown says why, except for web and network addresses, which are never opened. Phone photos are turned the right way up. The words of an image stay below its picture.
 - **SVG** has its own small renderer in `internal/picture/svg`. The library we tried put centered text in the wrong place and had no limit on its work. Ours counts every step, stops at a limit or after 5 seconds, opens nothing and ignores scripts. See-through drawings get a white background (black if they are nearly white), or they would vanish on a dark terminal.
 - **Video and audio** (wave 5) are not played inside rise: a decoder would be far bigger than the app and a target for harmful files. rise reads only the name and size, and hands the file to the default player when the user asks. Only a fixed list of types is allowed (such as `.mp4`, `.webm`, `.mkv`, `.mov`, `.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`), with the same path checks as images. Playlists and Windows Media files (`.wmv`, `.wma`, `.asf`) are left out, since they can point to web addresses. A bug in the player itself is outside our control.
+- **Preview can do three things to click on:** links, check boxes, and `[copy]` on fenced code. `Tab` and `Enter` reach all of them. Ticking a box changes one letter of the source, as one undo step. Copied code loses characters that cannot be seen, and its last line ending, so a shell does not run it at once.
+- **Aligning tables** happens only when asked (`Ctrl+T`), so rise never changes text by itself.
+- **Reopening tabs:** `rise` without a file opens the tabs of the window that was closed last, with their places. The start waits at most 2 seconds for them. A file that cannot be opened is mentioned once and tried again at the next 5 starts, since its drive may only be unplugged. `restore_tabs` turns it off. Files named on the command line are opened alone.
+- **Dropped files** cannot be told from pasted text. Preview opens them; Edit takes the path as text and offers `Ctrl+O`, since a question would be answered by the next key typed.
+- **"Open with" in Explorer** is added only by `rise --register`, for this user, and never makes rise the default.
+- **Releases:** pushing a tag such as `v1.0.0` builds six programs and puts them in a draft on GitHub, which you publish by hand.
 - **Restored text** is never auto-saved until you save it once yourself.
 - **WebP** needs `golang.org/x/image`, which you approved. Go's own library has no WebP decoder.
-- **Settings** (`config.json`: `line_numbers`, `colors`, `text_width`, `images`, `auto_save`) and recent files are kept in `%APPDATA%\rise`, or the matching folder on macOS and Linux.
+- **Settings** (`config.json`: `line_numbers`, `colors`, `text_width`, `images`, `auto_save`, `restore_tabs`), recent files and the last tabs are kept in `%APPDATA%\rise`, or the matching folder on macOS and Linux.
 - **Git:** the project goes on GitHub, and you run every git command. At the end of each step I give you the commands to copy, with messages tagged `feat:`, `fix:`, `docs:`, `test:`, `chore:` and so on. I never run git myself.

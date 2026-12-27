@@ -26,7 +26,7 @@ If any one is false, one agent does the work. Never add a third worker: the lead
 - **Wave 2 (step 4): lead + 2 workers.** `editor` does highlighting, list continuation and find/replace. `preview` does the outline data. Tabs, file lists, palette and config all change `internal/app`, so the lead keeps them.
 - **Wave 3 (step 5): one agent, the lead.** Recovery, disk changes and auto-save all share the same save path. Splitting it risks losing the user's text.
 - **Wave 4 (step 6): one agent, the lead.** Images and block math both change the renderer, and images also need `internal/app`, `internal/platform` and the settings. A **reviewer** checks waves 3 and 4 by the rules in section 8.
-- **Wave 5 (step 7): one agent, the lead.** Many small changes across shared files.
+- **Wave 5 (step 7): one agent, the lead.** Many small changes across shared files. A **reviewer** checks the result, as in wave 4.
 
 A wave starts only when the previous one's checks pass and the user agrees. Before each new wave, the lead adds its API to this file.
 
@@ -95,7 +95,9 @@ Keys the editor never sees, because the lead handles them first: `ctrl+s`, `ctrl
 ### `internal/preview`
 
 ```go
-type OpenLinkMsg struct{ URL string } // the raw target; the lead decides whether it is safe
+type OpenLinkMsg struct{ URL string; From *Preview } // From: the view it was clicked in; the raw target; the lead decides whether it is safe
+type TickMsg struct{ Offset int; From *Preview } // wave 5: turn the check box at this byte of the text on or off
+type CopyMsg struct{ Text string; From *Preview } // wave 5: copy the text of a code block
 
 type Options struct {
 	Width int // from Preview.ContentWidth

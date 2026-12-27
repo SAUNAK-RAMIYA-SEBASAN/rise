@@ -6,7 +6,7 @@ A terminal Markdown editor and preview, written in Go. One full-width view at a 
 - `docs/CONTRACT.md`: who owns which files, the API between packages, edge cases, and how agents work together in herdr.
 - `docs/ERRORS.md`: past mistakes and the rules that prevent them (loaded below).
 
-**Status:** waves 1 to 4 (steps 1 to 6) are finished. Next is wave 5 (step 7), only once the user says to start. The lead updates this line when a wave is finished.
+**Status:** waves 1 to 5 (steps 1 to 7) are finished. Next is step 8 (drawn Mermaid), after the first release and only once the user says to start. The lead updates this line when a wave is finished.
 
 @docs/ERRORS.md
 
@@ -24,6 +24,7 @@ If your prompt gives you a worker role, `docs/CONTRACT.md` applies first: change
 
 - Run: `go run . file.md`
 - Check before calling anything done: `gofmt -l .` (must print nothing), `go vet ./...`, `go test ./...` (`RISE_LONG_TESTS=1` and `RISE_SEEDS=2000` run the long random tests)
+- Build what a release would contain, into `dist`: `go run ./scripts/release v0.0.1`
 - Cross-compile check, in Bash: `GOOS=linux go build -o /dev/null .` and `GOOS=darwin go build -o /dev/null .`
 
 ## Decisions not to undo
@@ -39,8 +40,9 @@ If your prompt gives you a worker role, `docs/CONTRACT.md` applies first: change
 - Treat every opened file as hostile. Its text, link targets and file name go through one shared sanitizer before reaching the screen.
 - **`ansi.Strip` is not a sanitizer.** It leaves control characters such as NUL and backspace, and the C1 character U+009B, which some terminals treat as the start of an escape sequence. Remove or visibly replace all C0 (except newline and tab, handled separately), DEL and C1 characters too.
 - Sanitize for display only. Never alter the buffer or the saved file.
+- One part of Preview is parsed as a whole, so its size is limited in `internal/preview/parse.go` (`maxLines`, `maxInlines` and so on). Keep each new construct under those limits.
 - HTML is shown as text. Nothing is fetched from the network. Refuse `\\server\...` paths for images and links, since opening one can leak Windows credentials.
-- Open only `http`, `https` and `mailto` links outside the app, passing the URL as a single argument, never through a shell such as `cmd /c start`. The one exception, planned for wave 5: local video and audio files from a fixed list of types, with the path checks of `platform.LocalImage`, and only when the user clicks or presses a key. Never widen that list to anything that can run or that points to other files.
+- Open only `http`, `https` and `mailto` links outside the app, passing the URL as a single argument, never through a shell such as `cmd /c start`. The one exception: local video and audio files of the types in `platform.MediaKind`, only through `platform.OpenMedia`, and only when the user clicks or presses a key. Never widen that list to anything that can run or that points to other files.
 - Check image file size, then dimensions with `image.DecodeConfig`, before a full decode. Only `internal/picture` opens images, and only paths from `platform.LocalImage`.
 - In `internal/picture/svg`, every loop whose length a file decides must call `spend`, and layers must call `hold`. Refuse what cannot be drawn right, and never put text from the file into an error.
 - Save by writing a temp file in the same folder, syncing it, then renaming it over the original. A failed save must leave the original intact.

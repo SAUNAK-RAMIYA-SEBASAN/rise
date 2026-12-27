@@ -16,6 +16,48 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2026-12-27: Tested hostile files at 1 MB, but 10 MB are allowed
+- Happened: files that repeat one small thing took up to 3.7 GB in Preview, and a line of `\r` or tabs froze the editor for up to 27 s. The reviewer found the first ones, a sweep the rest.
+- Cause: goldmark parses one block as a whole, and the tests looked at time but not memory, at a tenth of the size.
+- Rule: test limits at the full file size, and measure memory too. After one such finding, sweep every construct instead of fixing the one that was named.
+- Guard: `TestHostileMemory`, `TestOpenHostileLine`
+
+## 2026-12-27: A goldmark paragraph that refuses a line loses it
+- Happened: while cutting long paragraphs, a wrapper answered `Close` in `Continue`, and the text of that line would have vanished from Preview.
+- Cause: goldmark has already decided that the line belongs to the paragraph, and goes on to the next one.
+- Rule: end a paragraph only by a block parser that may interrupt it. After any change to the parsers, check that all text is still shown.
+- Guard: `TestCutKeepsText`
+
+## 2026-12-27: Quitting hung after piped input
+- Happened: with `program | rise`, `Ctrl+Q` cleared the screen, but the program ended only after one more key. "Piping works" had already been reported.
+- Cause: on Windows, Bubble Tea can stop reading only from the standard input, not from a console it opened itself. The window test looked at the screen, not at whether the program ended.
+- Rule: call `platform.UseConsole` before the program starts. End every window test by checking that the process is gone.
+- Guard: `TestUseConsole`, which needs a console
+
+## 2026-12-27: Hid a warning when there was no room for it
+- Happened: the file list was to say where a link leads, but left it out exactly when the target was long, which an attacker chooses.
+- Cause: the text used a place that is dropped when the line is full.
+- Rule: a safety note must always be visible in part. Test it with the longest value and the smallest window.
+- Guard: `TestLinksInFileList`
+
+## 2026-12-27: Refused network paths by their spelling
+- Happened: a pasted `/\server\share\x.md` got past the check for `\\` and `//`, so rise would have asked a server for the file. The reviewer found it.
+- Cause: Windows accepts any mix of slashes, and the check listed the bad spellings.
+- Rule: allow what is known to be good (a drive letter), never list what is bad.
+- Guard: `TestDroppedFiles`
+
+## 2026-12-27: Aligning a table changed the text below it
+- Happened: `Ctrl+T` turned an HTML line, a quote or a footnote under a table into table rows.
+- Cause: the random test compared with goldmark, but its rows never started another kind of block.
+- Rule: a random test must also produce what may come next to the thing it tests.
+- Guard: `TestAlignTableMeaning`
+
+## 2026-12-27: Pasted text was full of replacement characters in WezTerm
+- Happened: text pasted by WezTerm on Windows got a `�` before each capital letter. It had been so since wave 1.
+- Cause: Windows passes input on as key events, and Shift alone arrives as a NUL inside the pasted text. Tests only used clean text, and `Ctrl+V` reads the clipboard itself.
+- Rule: try input in a real window of each terminal too, with capitals and symbols. A NUL in pasted text is noise: remove it.
+- Guard: `TestPasteNul`
+
 ## 2026-12-27: Called SVG safe after testing only my own attacks
 - Happened: the user was told that hostile SVG files always stop in time. The reviewer then found files that ran for minutes or could use up all memory.
 - Cause: a work budget only covers what is counted, and the tests were written by the one who wrote the counting. Work was also paid for after it was done.
