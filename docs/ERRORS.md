@@ -16,6 +16,12 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2026-12-27: Preview showed source marks on purpose
+- Happened: `###` and smaller headings kept their `#` signs in Preview. The user took it for a bug after v1.0.0 was published.
+- Cause: the signs were meant to show the level, and nobody asked how it looks in a finished page.
+- Rule: Preview shows no Markdown marks for things it understands. Look at every level or variant of a construct in a real window.
+- Guard: `TestPlain`, case "headings"
+
 ## 2026-12-27: Tested hostile files at 1 MB, but 10 MB are allowed
 - Happened: files that repeat one small thing took up to 3.7 GB in Preview, and a line of `\r` or tabs froze the editor for up to 27 s. The reviewer found the first ones, a sweep the rest.
 - Cause: goldmark parses one block as a whole, and the tests looked at time but not memory, at a tenth of the size.

@@ -5,10 +5,12 @@ A terminal Markdown editor and preview, written in Go. One full-width view at a 
 - `docs/PLAN.md`: features, layout, build order and checks. Read it before starting a step.
 - `docs/CONTRACT.md`: who owns which files, the API between packages, edge cases, and how agents work together in herdr.
 - `README.md` and `docs/GUIDE.md`: for users. Update them when a feature, shortcut, setting or safety rule changes.
+- `.agents/HANDOFF.md`: where things stand and what comes next (loaded below). Only on the main computer, not on GitHub.
 - `docs/ERRORS.md`: past mistakes and the rules that prevent them (loaded below).
 
-**Status:** waves 1 to 5 (steps 1 to 7) are finished. Next is step 8 (drawn Mermaid), after the first release and only once the user says to start. The lead updates this line when a wave is finished.
+**Status:** waves 1 to 5 (steps 1 to 7) are finished and v1.0.1 is released. Next is step 8 (drawn Mermaid), only once the user says to start. The lead updates this line and `.agents/HANDOFF.md` when a wave or a release is finished.
 
+@.agents/HANDOFF.md
 @docs/ERRORS.md
 
 ## Working rules
