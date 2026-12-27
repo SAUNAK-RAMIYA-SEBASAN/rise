@@ -6,6 +6,12 @@
 [![Works offline](https://img.shields.io/badge/works-offline-000)](docs/GUIDE.md#security)
 [![MIT license](https://img.shields.io/badge/license-MIT-000)](LICENSE)
 
+[![Bubble Tea v2](https://img.shields.io/badge/Bubble_Tea-v2-6b50ff)](https://github.com/charmbracelet/bubbletea)
+[![Bubbles v2](https://img.shields.io/badge/Bubbles-v2-6b50ff)](https://github.com/charmbracelet/bubbles)
+[![Lip Gloss v2](https://img.shields.io/badge/Lip_Gloss-v2-6b50ff)](https://github.com/charmbracelet/lipgloss)
+[![goldmark](https://img.shields.io/badge/goldmark-Markdown-6b50ff)](https://github.com/yuin/goldmark)
+[![chroma v2](https://img.shields.io/badge/chroma-v2-6b50ff)](https://github.com/alecthomas/chroma)
+
 **rise** is a blackpilled Markdown editor and preview that lives in your terminal. Write in one view, press `Ctrl+E`, and read the finished page in the other. It is a single program that takes on your terminal's font and colors and never loads anything from the internet.
 
 | Edit | Preview |
@@ -45,7 +51,7 @@ Install [Go](https://go.dev/dl/) 1.27 or newer, then run this in a terminal:
 ```
 git clone https://github.com/SAUNAK-RAMIYA-SEBASAN/rise.git
 cd rise
-go install -trimpath -ldflags "-s -w -X main.version=v1.0.0" .
+go install -trimpath -ldflags "-s -w -X main.version=v1.0.1" .
 ```
 
 This puts `rise` into Go's program folder: `C:\Users\<you>\go\bin` on Windows, `~/go/bin` on macOS and Linux. To update, run `git pull` and then the same `go install` command with the new version number.
