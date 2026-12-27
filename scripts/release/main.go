@@ -30,7 +30,10 @@ var targets = []struct{ os, arch, name string }{
 	{"linux", "arm64", "linux-arm64"},
 }
 
-const dist = "dist"
+const (
+	dist = "dist"
+	site = "https://github.com/SAUNAK-RAMIYA-SEBASAN/rise"
+)
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -72,6 +75,8 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
+		// The pictures and the guide are not in the download, so point to GitHub.
+		readme = []byte(strings.NewReplacer("](assets/", "]("+site+"/raw/main/assets/", "](docs/", "]("+site+"/blob/main/docs/").Replace(string(readme)))
 		files := []file{{program, data, 0o755}, {"README.md", readme, 0o644}, {"THIRD-PARTY-LICENSES.txt", notices, 0o644}}
 		if license, err := os.ReadFile("LICENSE"); err == nil {
 			files = append(files, file{"LICENSE", license, 0o644})
