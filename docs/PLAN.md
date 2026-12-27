@@ -111,7 +111,7 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - Extreme documents end with "Preview stops here" or show markup as text. The limits are in `internal/preview`.
 - Saving replaces the file, so other hard links to it keep the old text.
 - The module is named `rise`, so `go install` from GitHub will not work until it is renamed.
-- macOS and Linux pass the automated tests on GitHub, but nobody has tried the app there by hand.
+- macOS and Linux get the automated tests on GitHub. By hand, Linux was tried briefly in WSL, and macOS not at all.
 
 ## Decisions
 - **Speed and memory:** the app must feel instant and stay light. Targets: everyday files open and switch views without a visible wait, no key press takes over 16 ms, and memory stays under about 50 MB. Preview lays out only what is near the screen.

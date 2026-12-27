@@ -1,22 +1,59 @@
-# rise
+![rise: a blackpilled markdown editor and preview for your terminal](assets/banner.svg)
 
-A Markdown editor and preview for the terminal. It uses your terminal's own font and colors, shows one view at a time over the whole window, and switches between them with `Ctrl+E` or a click on `[ Edit | Preview ]`.
+[![ci](https://github.com/SAUNAK-RAMIYA-SEBASAN/rise/actions/workflows/ci.yml/badge.svg)](https://github.com/SAUNAK-RAMIYA-SEBASAN/rise/actions/workflows/ci.yml)
+[![Go 1.27](https://img.shields.io/badge/Go-1.27-000?logo=go)](https://go.dev)
+[![Windows, macOS, Linux](https://img.shields.io/badge/runs_on-Windows_%7C_macOS_%7C_Linux-000)](#install)
+[![Works offline](https://img.shields.io/badge/works-offline-000)](docs/GUIDE.md#security)
+[![MIT license](https://img.shields.io/badge/license-MIT-000)](LICENSE)
 
-It is made for Windows. The macOS and Linux versions are built from the same code and get the same automated tests. By hand, Linux was only tried briefly (in WSL), and **macOS not at all yet**.
+**rise** is a blackpilled Markdown editor and preview that lives in your terminal. Write in one view, press `Ctrl+E`, and read the finished page in the other. It is a single program that takes on your terminal's font and colors and never loads anything from the internet.
+
+| Edit | Preview |
+| --- | --- |
+| ![Markdown source with colors and line numbers](assets/edit.png) | ![The same file as a finished page, with a table, code and a formula](assets/preview.png) |
+| **Pictures and media** | **Every command, searchable** |
+| ![A picture, a video line and an audio line in Preview](assets/media.png) | ![The command list](assets/commands.png) |
+
+[Features](#features) · [Install](#install) · [Use](#use) · [Tech stack](#tech-stack) · [Known limits](#known-limits) · [Planned](#planned) · [Full guide](docs/GUIDE.md)
+
+## Features
+
+- **Edit:** Markdown colors, lists that continue by themselves, tabs with their own undo, find and replace, table alignment, and files up to 10 MB.
+- **Preview:** tables, task lists you can tick, footnotes, colored code with a copy button, and LaTeX math.
+- **Pictures:** PNG, JPG, WebP, SVG and GIF (first frame) from your own disk, right in the terminal.
+- **Video and audio:** shown as a line with name and size. A click opens the file in your own player.
+- **Your text is safe:** a failed save leaves the old file as it was, a crash normally costs a few seconds of typing, and changes made by another program are not overwritten without asking.
+- **Private:** web pictures are never loaded, and HTML is only shown as text.
+
+[The guide](docs/GUIDE.md) explains every feature, all shortcuts, the settings and [the security decisions](docs/GUIDE.md#security).
 
 ## Install
 
-Download the file for your system from the [releases page](https://github.com/SAUNAK-RAMIYA-SEBASAN/rise/releases), unpack it, and put `rise` in a folder that is in your `PATH`.
+1. Download the file for your system from the [releases page](https://github.com/SAUNAK-RAMIYA-SEBASAN/rise/releases).
+2. Unpack it and put `rise` in a folder that is in your `PATH`.
+3. Run `rise notes.md`.
 
-The programs are not signed. Windows may show "Windows protected your PC": choose **More info**, then **Run anyway**. On macOS, run `xattr -d com.apple.quarantine rise` once.
+The programs are not signed, so your system may warn you once:
 
-To build it yourself, install [Go](https://go.dev/dl/) and run this in a copy of the repository:
+- **Windows:** choose **More info**, then **Run anyway**.
+- **macOS:** run `xattr -d com.apple.quarantine rise`.
+
+<details>
+<summary><b>Build it yourself</b></summary>
+
+Install [Go](https://go.dev/dl/) 1.27 or newer, then:
 
 ```
+git clone https://github.com/SAUNAK-RAMIYA-SEBASAN/rise.git
+cd rise
 go build -o rise.exe .
 ```
 
 Leave out `.exe` on macOS and Linux.
+
+</details>
+
+rise is made for Windows. The macOS and Linux versions come from the same code and get the same automated tests. By hand, Linux was only tried briefly (in WSL), and **macOS not at all yet**.
 
 ## Use
 
@@ -29,33 +66,61 @@ rise --register          add rise to "Open with" in Windows Explorer
 rise --unregister        undo that
 ```
 
-Press `Ctrl+G` in any view for all shortcuts, or `Ctrl+P` for all commands. The most important ones:
-
 | Key | What it does |
 | --- | --- |
 | `Ctrl+E` | Switch between Edit and Preview |
 | `Ctrl+S`, `Ctrl+O`, `Ctrl+N`, `Ctrl+W` | Save, open, new tab, close tab |
 | `Ctrl+F`, `Ctrl+R` | Find, replace |
 | `Ctrl+L` | Go to a heading |
-| `Ctrl+T` | Line up the columns of a table |
 | `Tab`, then `Enter` | In Preview: open a link, tick a check box, copy a code block |
+| `Ctrl+P` | All commands |
+| `Ctrl+G` | All shortcuts |
 | `Ctrl+Q` | Quit |
 
-## What it does
+## Tech stack
 
-- **Edit:** colors for Markdown, lists that continue by themselves, tabs with their own undo, find and replace, and files up to 10 MB.
-- **Preview:** tables, task lists, footnotes, definition lists, code with colors, and LaTeX math, drawn over several lines where needed.
-- **Pictures:** PNG, JPG, WebP, GIF (first frame) and SVG from your own disk. They are sharp in terminals that can show images, such as WezTerm and recent versions of Windows Terminal, and coarse blocks elsewhere.
-- **Video and audio:** a line with the name and size. A click opens the file in your own player.
-- **Your text is safe:** saving never leaves half a file, a crash loses a few seconds at most, and a file that another program has changed is not overwritten without asking.
-- **Offline:** nothing is ever loaded from the internet. HTML is shown as text.
+| Part | Built with |
+| --- | --- |
+| Language | [Go](https://go.dev) |
+| Terminal interface | [Bubble Tea v2](https://github.com/charmbracelet/bubbletea), [Bubbles v2](https://github.com/charmbracelet/bubbles), [Lip Gloss v2](https://github.com/charmbracelet/lipgloss) |
+| Reading Markdown | [goldmark](https://github.com/yuin/goldmark) |
+| Code colors | [chroma](https://github.com/alecthomas/chroma) |
+| WebP, and fonts for SVG text | [golang.org/x/image](https://pkg.go.dev/golang.org/x/image) |
+| Editor, page layout, math and SVG drawing | written for rise |
+| Tests and releases | GitHub Actions on Windows, macOS and Linux |
 
-## Good to know
+## Known limits
 
-- Dropping a file on the window opens it in Preview. In Edit, the path goes into the text; press `Ctrl+O` right after to open the file instead. This only works in terminals that paste the path of a dropped file.
-- In Windows PowerShell 5, text piped to another program loses letters outside plain English. Run `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first, or use PowerShell 7.
-- The settings are in `config.json`. **Open the settings file** in the command list (`Ctrl+P`) opens it.
+- Files can be at most 10 MB.
+- Pictures are sharp only in terminals that can show images, such as WezTerm and recent versions of Windows Terminal. Others get coarse colored blocks.
+- GIFs do not move, and video and audio do not play inside rise.
 - Mermaid diagrams are shown as their source.
+
+<details>
+<summary><b>More limits</b></summary>
+
+- **Pictures** must be on a line of their own. Inside a sentence or a table, their text is shown instead. The same goes for HTML `<img>` tags and full paths such as `C:\pictures\a.png`.
+- **SVG:** patterns, arrow heads made with markers, embedded pictures and text along a curve are not supported. Such a file shows its text and the reason. Shadows and other filters are left out.
+- **Math** covers the common part of LaTeX. Anything else is shown as its source, never as a wrong formula.
+- **Dropped files** work only in terminals that paste the path of the file.
+- **Windows PowerShell 5** loses letters outside plain English when it pipes text to another program. Run `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first, or use PowerShell 7.
+- **Very large files:** 10 MB of ordinary text takes 1 to 1.5 seconds to appear in Preview, and unusual ones take several seconds.
+- **Two versions of a file:** rise asks which one to keep, but does not show the differences.
+
+</details>
+
+## Planned
+
+- **Mermaid:** simple flowcharts and sequence diagrams, drawn with box characters.
+
+<details>
+<summary><b>Ideas, not promised</b></summary>
+
+- GIFs that move
+- Showing the differences when two versions of a file exist
+- Installing with `go install`
+
+</details>
 
 ## License
 
