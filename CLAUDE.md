@@ -40,7 +40,7 @@ If your prompt gives you a worker role, `docs/CONTRACT.md` applies first: change
 - **`ansi.Strip` is not a sanitizer.** It leaves control characters such as NUL and backspace, and the C1 character U+009B, which some terminals treat as the start of an escape sequence. Remove or visibly replace all C0 (except newline and tab, handled separately), DEL and C1 characters too.
 - Sanitize for display only. Never alter the buffer or the saved file.
 - HTML is shown as text. Nothing is fetched from the network. Refuse `\\server\...` paths for images and links, since opening one can leak Windows credentials.
-- Open only `http`, `https` and `mailto` links outside the app, passing the URL as a single argument, never through a shell such as `cmd /c start`.
+- Open only `http`, `https` and `mailto` links outside the app, passing the URL as a single argument, never through a shell such as `cmd /c start`. The one exception, planned for wave 5: local video and audio files from a fixed list of types, with the path checks of `platform.LocalImage`, and only when the user clicks or presses a key. Never widen that list to anything that can run or that points to other files.
 - Check image file size, then dimensions with `image.DecodeConfig`, before a full decode. Only `internal/picture` opens images, and only paths from `platform.LocalImage`.
 - In `internal/picture/svg`, every loop whose length a file decides must call `spend`, and layers must call `hold`. Refuse what cannot be drawn right, and never put text from the file into an error.
 - Save by writing a temp file in the same folder, syncing it, then renaming it over the original. A failed save must leave the original intact.

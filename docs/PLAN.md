@@ -18,10 +18,10 @@
 ## Your features: keep
 - **Editing:** highlighting, list continuation, find/replace, word wrap, tabs with separate undo, command-line opening, ten recent files, BOM and line endings preserved.
 - **Preview:** tables, task lists, strikethrough, autolinks, footnotes, definition lists, frontmatter, curly quotes and dashes, marked text.
-- **Local images (added):** PNG, JPG/JPEG, WebP and GIF (first frame), scaled to fit. Bubble Tea 2.4 draws them itself (`View.Images`): sharp where the terminal supports it, otherwise coarse colored blocks, or alt text if you prefer. Images keep their own colors, the one exception to the 16-color rule.
+- **Local images (added):** PNG, JPG/JPEG, WebP, SVG and GIF (first frame), scaled to fit. Bubble Tea 2.4 draws them itself (`View.Images`): sharp where the terminal supports it, otherwise coarse colored blocks, or alt text if you prefer. Images keep their own colors, the one exception to the 16-color rule.
 - **Image safety:** local files only, with file-size and pixel limits checked before decoding. Web addresses and Windows network paths (`\\server\...`) never load, since they can reveal you to a server; those show alt text.
 - **Safety:** atomic saves, unsaved-changes prompts, reload/keep on disk change, crash recovery. Auto-save is optional and off by default.
-- **Privacy:** HTML shown as text, no remote images, web/mail links open outside, relative links open only existing Markdown/text files. We also strip terminal escape codes from files, which could otherwise control your terminal.
+- **Privacy:** HTML shown as text, no remote images, web/mail links open outside, relative links open only existing Markdown/text files in rise, and from wave 5 video and audio in your own player. We also strip terminal escape codes from files, which could otherwise control your terminal.
 - **Interface:** outline, scrollbar, status bar.
 
 ## Your features: change to fit a terminal
@@ -67,6 +67,7 @@ Step 1 is groundwork; from step 2 on, each step ends with a usable app. The next
    - Local images with their safety limits, then multi-line block math.
 7. **Extras and release**
    - Pipe input, clickable task checkboxes, table auto-align, copy code block, restore last session.
+   - Local video and audio: one line with name, kind and size, opened in your own player by a click or a key.
    - Dropped file paths, Explorer "Open with", README, and builds for Windows, macOS and Linux.
 8. **After release:** the "Feature adds" section (drawn Mermaid).
 
@@ -78,6 +79,7 @@ Step 1 is groundwork; from step 2 on, each step ends with a usable app. The next
 - Step 2: wrapping, undo, and smooth typing in a file at the size limit.
 - Step 3: hostile files (HTML, escape codes, unsafe links) do nothing. Step 5: kill the app and recover the text.
 - Step 6: oversized, corrupt and network-path images are refused.
+- Step 7: programs, scripts, playlists, network paths and symbolic links are never handed to a player, whatever the file calls them.
 
 ## Who builds it
 Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, APIs, edge cases, review).
@@ -103,7 +105,7 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - Extreme documents end with "Preview stops here" or show markup as text. The limits are in `internal/preview`.
 - Saving replaces the file, so other hard links to it keep the old text.
 - The module is named `rise`, so `go install` from GitHub will not work until it is renamed.
-- macOS and Linux compile and pass `go vet`, but nobody has run them.
+- macOS and Linux pass the automated tests on GitHub, but nobody has tried the app there by hand.
 
 ## Decisions
 - **Speed and memory:** the app must feel instant and stay light. Targets: everyday files open and switch views without a visible wait, no key press takes over 16 ms, and memory stays under about 50 MB. Preview lays out only what is near the screen.
@@ -115,6 +117,7 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - **Auto-save:** off by default, set in the command palette or with `auto_save`. It saves 1.5 seconds after the last change. It leaves new, deleted and conflicting files and the settings file to the user.
 - **Pictures:** loaded one at a time in the background, first what is on the screen, then a page around it. Limits: 20 MB per file, 24 million pixels, 200 MB while decoding, 100 scans in a JPEG. Only a copy that fits the window is kept, 32 MB in total. An image that cannot be shown says why, except for web and network addresses, which are never opened. Phone photos are turned the right way up. The words of an image stay below its picture.
 - **SVG** has its own small renderer in `internal/picture/svg`. The library we tried put centered text in the wrong place and had no limit on its work. Ours counts every step, stops at a limit or after 5 seconds, opens nothing and ignores scripts. See-through drawings get a white background (black if they are nearly white), or they would vanish on a dark terminal.
+- **Video and audio** (wave 5) are not played inside rise: a decoder would be far bigger than the app and a target for harmful files. rise reads only the name and size, and hands the file to the default player when the user asks. Only a fixed list of types is allowed (such as `.mp4`, `.webm`, `.mkv`, `.mov`, `.mp3`, `.wav`, `.ogg`, `.flac`, `.m4a`), with the same path checks as images. Playlists and Windows Media files (`.wmv`, `.wma`, `.asf`) are left out, since they can point to web addresses. A bug in the player itself is outside our control.
 - **Restored text** is never auto-saved until you save it once yourself.
 - **WebP** needs `golang.org/x/image`, which you approved. Go's own library has no WebP decoder.
 - **Settings** (`config.json`: `line_numbers`, `colors`, `text_width`, `images`, `auto_save`) and recent files are kept in `%APPDATA%\rise`, or the matching folder on macOS and Linux.
