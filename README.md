@@ -19,16 +19,19 @@
 | ![Markdown source with colors and line numbers](assets/edit.png) | ![The same file as a finished page, with a table, code and a formula](assets/preview.png) |
 | **Pictures and media** | **Every command, searchable** |
 | ![A picture, a video line and an audio line in Preview](assets/media.png) | ![The command list](assets/commands.png) |
+| **Your files, newest first** | **What another program changed** |
+| ![The list of Markdown files in a folder](assets/files.png) | ![The differences between the file on disk and the open text](assets/diff.png) |
 
 [Features](#features) · [Install](#install) · [Use](#use) · [Tech stack](#tech-stack) · [Known limits](#known-limits) · [Planned](#planned) · [Full guide](docs/GUIDE.md)
 
 ## Features
 
+- **File list:** `rise` alone lists the Markdown files in the folder and the folders in it. Pick one to read it.
 - **Edit:** Markdown colors, lists that continue by themselves, tabs with their own undo, find and replace, table alignment, and files up to 10 MB.
 - **Preview:** tables, task lists you can tick, footnotes, colored code with a copy button, and LaTeX math.
 - **Pictures:** PNG, JPG, WebP, SVG and GIF (first frame) from your own disk, right in the terminal.
 - **Video and audio:** shown as a line with name and size. A click opens the file in your own player.
-- **Your text is safe:** a failed save leaves the old file as it was, a crash normally costs a few seconds of typing, and changes made by another program are not overwritten without asking.
+- **Your text is safe:** a failed save leaves the old file as it was, a crash normally costs a few seconds of typing, and changes made by another program are not overwritten without asking. rise can show what differs.
 - **Private:** web pictures are never loaded, and HTML is only shown as text.
 
 [The guide](docs/GUIDE.md) explains every feature, all shortcuts, the settings and [the security decisions](docs/GUIDE.md#security).
@@ -44,17 +47,23 @@ The programs are not signed, so your system may warn you once:
 - **Windows:** choose **More info**, then **Run anyway**.
 - **macOS:** run `xattr -d com.apple.quarantine rise`.
 
-### Build it yourself
+### With Go
 
 Install [Go](https://go.dev/dl/) 1.27 or newer, then run this in a terminal:
 
 ```
-git clone https://github.com/SAUNAK-RAMIYA-SEBASAN/rise.git
-cd rise
-go install -trimpath -ldflags "-s -w -X main.version=v1.0.1" .
+go install github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2@latest
 ```
 
-This puts `rise` into Go's program folder: `C:\Users\<you>\go\bin` on Windows, `~/go/bin` on macOS and Linux. To update, run `git pull` and then the same `go install` command with the new version number.
+This builds `rise` on your computer and puts it into Go's program folder: `C:\Users\<you>\go\bin` on Windows, `~/go/bin` on macOS and Linux. Run the same command again to update.
+
+To build from a copy of the source instead:
+
+```
+git clone https://github.com/SAUNAK-RAMIYA-SEBASAN/rise.git
+cd rise
+go install .
+```
 
 ### Run it from anywhere
 
@@ -87,12 +96,13 @@ rise is made for Windows. The macOS and Linux versions come from the same code a
 ## Use
 
 ```
-rise                     open the tabs of the last time again
-rise notes.md todo.md    open files in tabs
+rise                     list the Markdown files in this folder
+rise notes.md todo.md    open files in tabs, to read them or write (Ctrl+E)
 some-program | rise      show the output of a program in Preview
-rise --print notes.md    print the preview as plain text
+rise --print notes.md    print the preview, in color if it goes to a terminal
 rise --register          add rise to "Open with" in Windows Explorer
 rise --unregister        undo that
+rise --help              show all options
 ```
 
 | Key | What it does |
@@ -128,13 +138,14 @@ rise --unregister        undo that
 <details>
 <summary><b>More limits</b></summary>
 
-- **Pictures** must be on a line of their own. Inside a sentence or a table, their text is shown instead. The same goes for HTML `<img>` tags and full paths such as `C:\pictures\a.png`.
+- **Pictures** must be on a line of their own or in a table cell. Inside a sentence, their text is shown instead. The same goes for HTML `<img>` tags and full paths such as `C:\pictures\a.png`.
 - **SVG:** patterns, arrow heads made with markers, embedded pictures and text along a curve are not supported. Such a file shows its text and the reason. Shadows and other filters are left out.
 - **Math** covers the common part of LaTeX. Anything else is shown as its source, never as a wrong formula.
 - **Dropped files** work only in terminals that paste the path of the file.
 - **Windows PowerShell 5** loses letters outside plain English when it pipes text to another program. Run `$OutputEncoding = [Text.UTF8Encoding]::new($false)` first, or use PowerShell 7.
 - **Very large files:** 10 MB of ordinary text takes 1 to 1.5 seconds to appear in Preview, and unusual ones take several seconds.
-- **Two versions of a file:** rise asks which one to keep, but does not show the differences.
+- **Two versions of a file:** rise shows the differences and asks which one to keep, but cannot merge them.
+- **The file list** stops after 5,000 files, 12 folders deep, or 5 seconds, and says so. It leaves out hidden folders, `node_modules` and links.
 
 </details>
 
@@ -146,8 +157,6 @@ rise --unregister        undo that
 <summary><b>Ideas, not promised</b></summary>
 
 - GIFs that move
-- Showing the differences when two versions of a file exist
-- Installing with `go install`
 
 </details>
 
