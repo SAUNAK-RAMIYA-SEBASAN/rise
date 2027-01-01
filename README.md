@@ -29,6 +29,7 @@
 - **File list:** `rise` alone lists the Markdown files in the folder and the folders in it. Pick one to read it.
 - **Edit:** Markdown colors, lists that continue by themselves, tabs with their own undo, find and replace, table alignment, and files up to 10 MB.
 - **Preview:** tables, task lists you can tick, footnotes, colored code with a copy button, and LaTeX math.
+- **Diagrams:** Mermaid flowcharts and sequence diagrams, drawn with box characters.
 - **Pictures:** PNG, JPG, WebP, SVG and GIF (first frame) from your own disk, right in the terminal.
 - **Video and audio:** shown as a line with name and size. A click opens the file in your own player.
 - **Your text is safe:** a failed save leaves the old file as it was, a crash normally costs a few seconds of typing, and changes made by another program are not overwritten without asking. rise can show what differs.
@@ -133,7 +134,7 @@ rise --help              show all options
 - Files can be at most 10 MB.
 - Pictures are sharp only in terminals that can show images, such as WezTerm and recent versions of Windows Terminal. Others get coarse colored blocks.
 - GIFs do not move, and video and audio do not play inside rise.
-- Mermaid diagrams are shown as their source.
+- Mermaid: groups (`subgraph`), rare shapes and types other than flowcharts and sequence diagrams are shown as their source, with the reason.
 
 <details>
 <summary><b>More limits</b></summary>
@@ -151,14 +152,7 @@ rise --help              show all options
 
 ## Planned
 
-- **Mermaid:** simple flowcharts and sequence diagrams, drawn with box characters.
-
-<details>
-<summary><b>Ideas, not promised</b></summary>
-
-- GIFs that move
-
-</details>
+Nothing is promised. Ideas: groups in Mermaid flowcharts, and GIFs that move.
 
 ## License
 

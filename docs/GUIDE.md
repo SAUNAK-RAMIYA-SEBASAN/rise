@@ -27,6 +27,10 @@ What each part of rise does, how to use it, and why some things are the way they
 - **Text:** lists, quotes, tables, task lists, strikethrough, footnotes, definition lists, frontmatter, marked text, curly quotes, and sub- and superscript (`H~2~O`, `x^2^`).
 - **Code in a sentence** is green and italic, without its backticks.
 - **Code blocks** have colors for most languages. `[copy]` copies the block without its last line break, so a shell does not run it at once.
+- **Diagrams:** a `mermaid` code block with a flowchart or a sequence diagram is drawn.
+  - Where two lines cross, one passes below the other. They are joined only at a corner or a branch such as `┴`. In a sequence diagram, the frame of a `loop` or `alt` runs through the lines of the people in it.
+  - Colors, links and clicks in a diagram do nothing.
+  - If anything in it cannot be drawn right, you see the source, and below it the reason. "Wider than the window" can go away in a larger window or with a smaller font.
 - **Math:** `$...$` in a line, and `$$` around a formula of its own, drawn over several lines.
 - **Check boxes:** a click changes one letter in the source. `Ctrl+Z` in Edit undoes it.
 - **Links:** web and mail links open in your browser and mail program. The address stands behind the text.
