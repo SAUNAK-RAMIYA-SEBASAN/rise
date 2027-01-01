@@ -16,6 +16,24 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2027-01-01: A new default made an old gap the normal way
+- Happened: once files opened in Preview, reading down, `Ctrl+E` and typing put the text at the start of the file. The reviewer found it.
+- Cause: switching views had always scrolled Edit without moving the cursor. It hardly showed while files opened in Edit, and the test helper still started there.
+- Rule: after changing a default, walk through the whole path a user now takes, from opening to saving, and test it from the real start, not from a helper that sets the old one.
+- Guard: `internal/app/firstview_test.go`
+
+## 2027-01-01: A new screen let input through to the one behind it
+- Happened: in the file list, the second half of a double click ticked a box in the file that had just opened, a held key typed into it, and a dropped file undid an edit in a hidden tab. The reviewer found all three.
+- Cause: the list was added on top of the tabs, and code for keys, clicks and pasted text still asked only `m.mode`, which belongs to the hidden tab.
+- Rule: when adding a screen, check every kind of input (key, held key, click, double click, paste, drop, late message) for what it does while the screen is open and just after it changes.
+- Guard: `internal/app/review4_test.go`
+
+## 2027-01-01: The terminal's answer was typed into the file
+- Happened: in one window test, `My ` arrived as `yMy `.
+- Cause: most likely the terminal's answer about itself, which ends in `y`, came in two pieces. Bubble Tea waits only 50 ms, then takes the rest for keys.
+- Rule: do not wave away a strange result that happens once. Keep keys in doubt for a moment instead of dropping them, so that nothing typed is lost.
+- Guard: `TestLateAnswer`, `TestRealAnswers`
+
 ## 2026-12-27: Preview showed source marks on purpose
 - Happened: `###` and smaller headings kept their `#` signs in Preview. The user took it for a bug after v1.0.0 was published.
 - Cause: the signs were meant to show the level, and nobody asked how it looks in a finished page.

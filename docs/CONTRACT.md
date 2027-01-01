@@ -36,7 +36,7 @@ Only the owner may create, change or delete a file. Everyone may read everything
 
 - **editor:** `internal/editor/**`
 - **preview:** `internal/preview/**`
-- **lead:** everything else, including `main.go`, `go.mod`, `go.sum`, `internal/term`, `internal/fileio`, `internal/recovery`, `internal/picture`, `internal/platform`, `internal/app`, `scripts`, `.github`, `docs`, `CLAUDE.md`
+- **lead:** everything else, including `main.go`, `go.mod`, `go.sum`, `internal/term`, `internal/fileio`, `internal/recovery`, `internal/picture`, `internal/platform`, `internal/mdfind` (the file list), `internal/textdiff` (differences), `internal/app`, `scripts`, `.github`, `docs`, `CLAUDE.md`
 - **Reports:** each worker also writes `.agents/<role>-*.md`. That folder is not committed.
 
 Why these lines: each folder is one Go package, so an unfinished edit in one cannot stop the other's tests from compiling.
@@ -108,7 +108,9 @@ func NewCache() *Cache // rendered blocks; safe for concurrent use; bounded in s
 
 // Render has no side effects besides the cache, runs in a tea.Cmd, and stops soon after ctx ends.
 func Render(ctx context.Context, src string, opt Options, cache *Cache) (*Document, error)
+func (p *Preview) Empty() bool // nothing to show, such as only link definitions
 func Plain(src string, width int) string // for --print: no escape codes, no centering
+func Colored(src string, width int, theme term.Theme, highlight bool) string // for --print in a terminal
 
 func New(theme term.Theme) *Preview
 func (p *Preview) SetSize(width, height int)
