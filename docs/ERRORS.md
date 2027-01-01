@@ -16,6 +16,12 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2027-01-01: A time limit of one tick passed only on Windows
+- Happened: the Linux CI run failed with "the search never ends", though Windows and macOS passed.
+- Cause: the test gave each step 1 ns. The Windows clock often stands still that long, but on Linux the time was over before the step did anything.
+- Rule: work done in timed steps must get further in every step, whatever the clock says. Test it with a step of 0, which behaves the same everywhere.
+- Guard: `TestSearch` in `internal/mdfind`
+
 ## 2027-01-01: A new default made an old gap the normal way
 - Happened: once files opened in Preview, reading down, `Ctrl+E` and typing put the text at the start of the file. The reviewer found it.
 - Cause: switching views had always scrolled Edit without moving the cursor. It hardly showed while files opened in Edit, and the test helper still started there.

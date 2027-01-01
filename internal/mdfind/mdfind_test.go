@@ -48,7 +48,7 @@ func all(t *testing.T, s *Search, step time.Duration) []string {
 func TestSearch(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, "a.md", "B.MARKDOWN", "no.txt", "main.go", ".hidden.md", ".git/x.md", "node_modules/p/x.md", "sub/c.md", "sub/deep/d.md", "ä ö.md")
-	got := all(t, New(dir), time.Nanosecond) // in the smallest steps
+	got := all(t, New(dir), 0) // in the smallest steps, on any clock
 	if len(got) < 5 || got[len(got)-1] != "sub/deep/d.md" {
 		t.Errorf("not level by level: %q", got)
 	}

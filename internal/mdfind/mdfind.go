@@ -61,7 +61,7 @@ func New(root string) *Search {
 	return &Search{root: root, queue: []folder{{}}}
 }
 
-// Next goes on for about as long as given. It returns the files found in that
+// Next goes on for about as long as given, but always gets a bit further. It returns the files found in that
 // time, and whether the search is over.
 func (s *Search) Next(about time.Duration) (files []File, done bool) {
 	start := time.Now()
@@ -73,7 +73,8 @@ func (s *Search) Next(about time.Duration) (files []File, done bool) {
 			s.Close()
 		}
 	}()
-	for time.Since(start) < about && s.spent+time.Since(start) < MaxTime {
+	// The first round always runs, or a short time would never lead anywhere.
+	for first := true; (first || time.Since(start) < about) && s.spent+time.Since(start) < MaxTime; first = false {
 		if s.open == nil {
 			if len(s.queue) == 0 {
 				return files, true
