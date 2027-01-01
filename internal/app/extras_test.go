@@ -11,11 +11,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"rise/internal/config"
-	"rise/internal/editor"
-	"rise/internal/fileio"
-	"rise/internal/platform"
-	"rise/internal/preview"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/config"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/editor"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/preview"
 )
 
 func click(t *testing.T, m *Model, text string) {
@@ -295,6 +295,17 @@ func TestPasteNul(t *testing.T) {
 	}
 }
 
+// resumed is a start of rise where the user presses T at once.
+func resumed(store *config.Store) *Model {
+	m := Home(store, "no such folder")
+	if len(m.home.last.Tabs) > 0 {
+		msg := readLast(m.home.last)
+		m.loading, msg.id = true, m.loadID
+		m.lastReady(msg)
+	}
+	return m
+}
+
 func TestResume(t *testing.T) {
 	dir := t.TempDir()
 	store := &config.Store{Dir: filepath.Join(dir, "conf")}
@@ -314,8 +325,9 @@ func TestResume(t *testing.T) {
 	m := New(store, files...)
 	m.later = func(time.Duration, tea.Msg) tea.Cmd { return nil }
 	run(t, m, size)
+	press(t, m, "ctrl+e")
 	m.ed.Place(editor.Position{Line: 100, Col: 4}, 95)
-	press(t, m, "alt+2", "ctrl+e")
+	press(t, m, "alt+2")
 	m.pv.ScrollToLine(60)
 	press(t, m, "ctrl+n") // a tab without a file is not kept
 	press(t, m, "alt+2")
@@ -324,7 +336,7 @@ func TestResume(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m = Resume(store)
+	m = resumed(store)
 	m.later = func(time.Duration, tea.Msg) tea.Cmd { return nil }
 	run(t, m, size)
 	if len(m.tabs) != 2 || m.tab != m.tabs[1] || m.mode != modePreview || m.pv.TopLine() != 60 {
@@ -360,7 +372,7 @@ func TestResume(t *testing.T) {
 		}
 		return fileio.Load(p)
 	}
-	m = Resume(store)
+	m = resumed(store)
 	if len(m.tabs) != 1 || !strings.HasSuffix(m.file.Path, "b.md") || m.notice.text == "" {
 		t.Errorf("%d tabs, %q", len(m.tabs), m.notice.text)
 	}
@@ -371,7 +383,7 @@ func TestResume(t *testing.T) {
 
 	// The user opens it later: it must not come back twice.
 	loadFile = oldLoad
-	m = Resume(store)
+	m = resumed(store)
 	m.missed = []config.Spot{{Path: m.file.Path}}
 	m.Finish()
 	if n := len(store.Session().Tabs); n != 2 {
@@ -386,7 +398,7 @@ func TestResume(t *testing.T) {
 	if err := os.WriteFile(store.Path(), []byte("{ oops"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	Resume(store).Finish()
+	resumed(store).Finish()
 	if n := len(store.Session().Tabs); n != 2 {
 		t.Errorf("%d tabs are kept with damaged settings", n)
 	}
@@ -400,7 +412,7 @@ func TestResume(t *testing.T) {
 	lost := config.Spot{Path: filepath.Join(dir, "no", "such.md")}
 	store.SaveSession(config.Session{Tabs: append(store.Session().Tabs, lost)})
 	for i := range 2 {
-		m = Resume(store)
+		m = resumed(store)
 		if (m.notice.text != "") != (i == 0) {
 			t.Errorf("start %d says %q", i, m.notice.text)
 		}
@@ -412,13 +424,13 @@ func TestResume(t *testing.T) {
 	if err := os.WriteFile(lost.Path, []byte("back"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if m = Resume(store); len(m.tabs) != 3 {
+	if m = resumed(store); len(m.tabs) != 3 {
 		t.Errorf("%d tabs after the folder came back", len(m.tabs))
 	}
 	m.Finish()
 	os.RemoveAll(filepath.Dir(lost.Path))
 	for range maxFailed + 1 {
-		Resume(store).Finish()
+		resumed(store).Finish()
 	}
 	if n := len(store.Session().Tabs); n != 2 {
 		t.Errorf("%d tabs are kept for good", n)
@@ -428,7 +440,7 @@ func TestResume(t *testing.T) {
 	if err := store.Update(func(c *config.Config) { c.RestoreTabs = false }); err != nil {
 		t.Fatal(err)
 	}
-	m = Resume(store)
+	m = resumed(store)
 	if m.file.Path != "" {
 		t.Error("a tab came back")
 	}

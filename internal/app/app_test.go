@@ -11,13 +11,16 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"rise/internal/config"
-	"rise/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/config"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
 )
 
 // newModel returns a model whose timers never fire, so tests do not wait.
 func newModel(files ...*fileio.File) *Model {
 	m := New(&config.Store{}, files...)
+	for _, t := range m.tabs {
+		t.mode = modeEdit // most tests type at once
+	}
 	m.later = func(time.Duration, tea.Msg) tea.Cmd { return nil }
 	clock := time.Now()
 	m.now = func() time.Time { clock = clock.Add(time.Second); return clock } // nobody types fast here

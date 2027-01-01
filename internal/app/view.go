@@ -13,11 +13,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"rise/internal/config"
-	"rise/internal/editor"
-	"rise/internal/fileio"
-	"rise/internal/platform"
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/config"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/editor"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 func bind(help, desc string, k ...string) key.Binding {
@@ -120,6 +120,11 @@ func helpGroups() []helpGroup {
 			bind("Shift+Tab", "The one before"),
 			bind("Enter", "Open, tick or copy the selected one"),
 			bind("↑ ↓ PgUp PgDn", "Scroll"),
+			bind("Esc", "Back to the file list, if rise began with it"),
+		}},
+		{"File list, when rise starts without a file", []key.Binding{
+			homeKeys.Open, homeKeys.Find, homeKeys.Last, homeKeys.New, homeKeys.Back,
+			bind("↑ ↓ PgUp PgDn", "Choose a file"),
 		}},
 	}
 }
@@ -365,6 +370,9 @@ func (m *Model) bottomBar() string {
 		help = "? help"
 	}
 	hints := []string{help, "Ctrl+E switch", "Ctrl+P commands", "Ctrl+S save"}
+	if m.home != nil && (m.mode == modePreview || m.nothingYet()) && m.dialog == dialogNone {
+		hints = slices.Insert(hints, 1, "Esc files")
+	}
 	details := []string{plural(m.stats.words, "word", "words"), m.stats.ending(), m.file.Format.String()}
 	left, right := "", ""
 	for i := range hints {
@@ -389,21 +397,30 @@ func (m *Model) View() tea.View {
 	v.MouseMode = tea.MouseModeCellMotion
 	v.ReportFocus = true
 	v.WindowTitle = "rise"
-	if m.file.Path != "" {
+	if m.file.Path != "" && !m.atHome {
 		v.WindowTitle = oneLine(filepath.Base(m.file.Path)) + " - rise"
 	}
 	if m.width == 0 || m.height == 0 {
 		return v
 	}
 	top, _ := m.body()
-	content := m.ed.View()
-	if m.mode == modePreview {
+	var content string
+	if m.atHome {
+		content, v.Cursor = m.homeView()
+	} else if content = m.ed.View(); m.mode == modePreview {
 		content = m.pv.View()
+		if m.rendered && m.pv.Empty() && m.ed.Size() > 0 {
+			// Only definitions of links, for example. It must not look like an
+			// empty file.
+			rows := strings.Split(content, "\n")
+			rows[0] = term.Fit(" "+m.theme.Muted.Render("Nothing to show here. Ctrl+E shows the text"), m.width)
+			content = strings.Join(rows, "\n")
+		}
 		v.Images = m.pv.Pictures(0, top)
 	} else if x, y, ok := m.ed.Cursor(); ok && m.dialog == dialogNone {
 		v.Cursor = tea.NewCursor(x, y+top)
 	}
-	if m.bars() {
+	if m.bars() && !m.atHome {
 		rows := []string{m.topBar(), content}
 		if m.find.open {
 			find, x, y := m.findBar()
@@ -418,13 +435,17 @@ func (m *Model) View() tea.View {
 		rows = append(rows, m.bottomBar())
 		content = strings.Join(rows[:2+m.footer()], "\n")
 	}
-	if m.dialog != dialogNone {
+	if m.dialog == dialogDiff {
+		v.Images, v.Cursor = nil, nil
+		content = m.diffPage()
+	} else if m.dialog != dialogNone {
 		box, cx, cy := m.dialogBox()
 		x, y := m.dialogAt(box)
 		v.Images = around(v.Images, image.Rect(x, y, x+lipgloss.Width(box), y+lipgloss.Height(box)))
 		content = lipgloss.NewCompositor(
 			lipgloss.NewLayer(content), lipgloss.NewLayer(box).X(x).Y(y).Z(1),
 		).Render()
+		v.Cursor = nil
 		if m.dialog == dialogSaveAs || m.dialog == dialogPicker {
 			v.Cursor = tea.NewCursor(x+cx, y+cy)
 		}
@@ -461,13 +482,16 @@ func (m *Model) dialogBox() (box string, cx, cy int) {
 		lines = []string{"Save " + shorten(m.tabName(m.tab), 40) + " first?", "", "S  Save", "D  Discard changes", "Esc  Go back"}
 	case dialogConflict:
 		title = shorten(m.tabName(m.tab), 40) + " was changed by another program"
-		lines = []string{"O  Overwrite it with your version", "R  Reload it; Ctrl+Z brings yours back", "A  Save yours under another name", "Esc  Go back"}
+		lines = []string{"O  Overwrite it with your version", "R  Reload it; Ctrl+Z brings yours back", "A  Save yours under another name", "V  View the differences", "Esc  Go back"}
+		if m.mode == modePreview {
+			lines[1] = "R  Reload it; Ctrl+Z in Edit brings yours back"
+		}
 		if m.then != (after{}) {
 			lines[1] = "R  Reload it and drop your changes"
 		}
 	case dialogRecover:
 		title = "Unsaved text was found"
-		lines = append(m.recoverLines(), "", "R  Restore", "D  Delete for good", "Esc  Ask again next time")
+		lines = append(m.recoverLines(), "", "R  Restore", "V  View the differences", "D  Delete for good", "Esc  Ask again next time")
 	case dialogWait:
 		title = "Saving…"
 		lines = []string{"Esc  Go back"}
@@ -572,16 +596,19 @@ const forceQuit = "Ctrl+Q  Quit, may lose this save"
 // shortAnswers stand in for a question that does not fit the window.
 var shortAnswers = map[dialog]string{
 	dialogUnsaved:  "S save, D discard, Esc back",
-	dialogConflict: "O overwrite, R reload, A save as, Esc",
-	dialogRecover:  "R restore, D delete, Esc later",
+	dialogConflict: "O overwrite, R reload, A save as, V view, Esc",
+	dialogRecover:  "R restore, V view, D delete, Esc later",
 }
 
 // readable reports whether the answers of the open question are on the screen.
 // If not, only Esc works.
 func (m *Model) readable() bool {
 	rows := 5 // with the title, without the border
+	if m.dialog == dialogConflict {
+		rows = 6
+	}
 	if m.dialog == dialogRecover {
-		rows = len(m.recoverLines()) + 4
+		rows = len(m.recoverLines()) + 5
 	}
 	return m.height >= rows && m.width >= 22 || m.height >= 1 && m.width >= len(shortAnswers[m.dialog])
 }

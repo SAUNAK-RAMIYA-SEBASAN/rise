@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // maxLayouts bounds the wrap cache. It only has to cover a few screens.

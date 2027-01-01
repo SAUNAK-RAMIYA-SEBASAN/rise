@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // slowLayout wraps with clusters only, the plain way.

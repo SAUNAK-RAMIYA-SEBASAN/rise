@@ -3,7 +3,7 @@ package editor
 import (
 	"strings"
 
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // This file lines up the columns of a table in the source.

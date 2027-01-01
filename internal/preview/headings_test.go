@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"rise/internal/testspeed"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/testspeed"
 )
 
 func headingList(t testing.TB, src string) string {

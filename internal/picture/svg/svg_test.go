@@ -4,12 +4,13 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"testing"
 	"time"
 
-	"rise/internal/testspeed"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/testspeed"
 )
 
 func init() { crash, timeLimit = true, maxTime*testspeed.Slower }
@@ -212,6 +213,32 @@ func TestSize(t *testing.T) {
 }
 
 // Small files that ask for endless work are stopped.
+// TestRound checks that no line of a curve is visibly away from it.
+func TestRound(t *testing.T) {
+	for _, r := range []float64{2, 30, 400, 2000} {
+		k := r * 0.5522847498 // a quarter of a circle as a cubic curve
+		for name, d := range map[string]string{
+			"arc":   fmt.Sprintf("M%v 0A%v %v 0 0 1 0 %v", r, r, r, r),
+			"cubic": fmt.Sprintf("M%v 0C%v %v %v %v 0 %v", r, r, k, k, r, r),
+		} {
+			for _, wide := range []float64{0, r} {
+				c := &canvas{work: maxWork, end: time.Now().Add(timeLimit)}
+				p := &pen{c: c, scale: 1, wide: wide}
+				p.path(d)
+				pts := p.lines[0].pts
+				for i := 1; i < len(pts); i++ {
+					a, b := pts[i-1], pts[i]
+					mid := math.Hypot((a.x+b.x)/2, (a.y+b.y)/2)
+					// A cubic curve is itself up to 0.03% off.
+					if off := math.Abs(mid-r) * (r + wide) / r; off > 0.11+0.0003*(r+wide) {
+						t.Fatalf("%s with radius %v, stroke %v: %v pixels off after %d lines", name, r, wide, off, len(pts))
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestHostile(t *testing.T) {
 	rep := strings.Repeat
 	nested := `<defs><g id="a0"><rect width="9" height="9"/></g>`

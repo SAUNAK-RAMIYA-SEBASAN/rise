@@ -5,53 +5,99 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"slices"
-	"strings"
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	xterm "github.com/charmbracelet/x/term"
 
-	"rise/internal/app"
-	"rise/internal/config"
-	"rise/internal/fileio"
-	"rise/internal/platform"
-	"rise/internal/preview"
-	"rise/internal/recovery"
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/app"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/config"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/preview"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/recovery"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // version is set when a release is built.
-var version = "dev"
+var version = ""
+
+// known returns the version. Go itself notes it when it downloads and builds
+// the program with "go install".
+func known() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
+
+const help = `rise - read and edit Markdown in the terminal
+
+Usage:
+  rise [options] [file ...]
+  another-program | rise
+
+Examples:
+  rise                     list the Markdown files in this folder
+  rise notes.md            open a file, or start a new one with this name
+  rise a.md b.md           open several files, each in its own tab
+  rise --print notes.md    print the preview here and exit
+
+Options:
+  --print         print the preview and exit, with colors only in a terminal
+  --register      add rise to "Open with" in Windows Explorer and exit
+  --unregister    undo --register and exit
+  --version       print the version and exit
+  -h, --help      show this help and exit
+
+Keys inside rise:
+  Ctrl+E          switch between Edit and Preview
+  Ctrl+G          show all keys
+  Ctrl+P          find any command by its name
+  Ctrl+S          save
+  Ctrl+Q          quit
+
+To open a file whose name starts with "-", write ./ in front of it.
+`
 
 func main() {
 	os.Exit(run())
 }
 
-func run() int {
-	// The package prints an unknown option as it is, and a file name can be one.
-	var said strings.Builder
-	flag.CommandLine.Init("rise", flag.ContinueOnError)
-	flag.CommandLine.SetOutput(&said)
-	print := flag.Bool("print", false, "print the preview as plain text and exit")
-	showVersion := flag.Bool("version", false, "print the version and exit")
-	register := flag.Bool("register", false, "add rise to \"Open with\" in Windows Explorer and exit")
-	unregister := flag.Bool("unregister", false, "undo --register and exit")
-	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), `Usage: rise [options] [file.md ...]
-       another-program | rise
-
-Without a file, the tabs of the last time are opened again.`)
-		fmt.Fprintln(flag.CommandLine.Output())
-		flag.PrintDefaults()
+// plainIfAsked makes any value of NO_COLOR count, as no-color.org says. The
+// libraries only know a few.
+func plainIfAsked() {
+	if os.Getenv("NO_COLOR") != "" {
+		os.Setenv("NO_COLOR", "1")
 	}
+}
+
+func run() int {
+	plainIfAsked()
+	flag.CommandLine.Init("rise", flag.ContinueOnError)
+	flag.CommandLine.SetOutput(io.Discard)
+	flag.Usage = func() {}
+	print := flag.Bool("print", false, "")
+	showVersion := flag.Bool("version", false, "")
+	register := flag.Bool("register", false, "")
+	unregister := flag.Bool("unregister", false, "")
 	if err := flag.CommandLine.Parse(os.Args[1:]); err != nil {
-		fmt.Fprint(os.Stderr, term.Safe(said.String()))
 		if errors.Is(err, flag.ErrHelp) {
+			fmt.Print(help)
 			return 0
 		}
+		// An unknown option can be a file name, with anything in it.
+		fmt.Fprintln(os.Stderr, "rise:", term.Safe(err.Error()))
+		fmt.Fprintln(os.Stderr, "Run rise --help to see the options.")
 		return 2
 	}
 	if (*register || *unregister) && len(os.Args) != 2 {
@@ -59,7 +105,7 @@ Without a file, the tabs of the last time are opened again.`)
 	}
 	switch {
 	case *showVersion:
-		fmt.Println("rise", version)
+		fmt.Println("rise", known())
 		return 0
 	case *register:
 		if err := platform.Register(); err != nil {
@@ -105,7 +151,19 @@ Without a file, the tabs of the last time are opened again.`)
 		if w, _, err := xterm.GetSize(os.Stdout.Fd()); err == nil && w > 0 {
 			width = w
 		}
-		if _, err := fmt.Println(preview.Plain(files[0].Text, width)); err != nil {
+		// Colors only go to a person: text for a file or a program stays plain.
+		profile, out := colorprofile.NoTTY, ""
+		if xterm.IsTerminal(os.Stdout.Fd()) {
+			profile = colorprofile.Detect(os.Stdout, os.Environ())
+		}
+		if undo, ok := platform.EscapeCodes(os.Stdout); ok && profile > colorprofile.Ascii {
+			defer undo()
+			conf, _ := config.UserStore().Load()
+			out = preview.Colored(files[0].Text, width, term.NewTheme(), conf.Colors)
+		} else {
+			out = preview.Plain(files[0].Text, width)
+		}
+		if _, err := fmt.Println(out); err != nil {
 			return fail(err.Error())
 		}
 		return 0
@@ -117,9 +175,10 @@ Without a file, the tabs of the last time are opened again.`)
 	case len(files) > 0:
 		model = app.New(store, files...)
 	default:
-		model = app.Resume(store)
+		model = app.Home(store, ".")
 	}
 	model.Protect(recovery.UserDir())
+	model.Keyboard(platform.KeyRepeat())
 	platform.UseConsole()
 	program := tea.NewProgram(model, tea.WithOutput(platform.Output()))
 	// A closed terminal window sends this on macOS and Linux. Windows sends what

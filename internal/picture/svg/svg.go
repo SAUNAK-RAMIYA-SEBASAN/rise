@@ -449,6 +449,12 @@ func (c *canvas) shape(n *node, st style, m matrix) {
 	w, h := st.view.w, st.view.h
 	diagonal := math.Hypot(w, h) / math.Sqrt2
 	p := &pen{c: c, scale: m.scale()}
+	if st.stroke.kind != noPaint && st.width > 0 {
+		p.wide = min(st.width/2, 1e6)
+		if st.fixedWidth && p.scale > 0 {
+			p.wide *= c.scale / p.scale
+		}
+	}
 	switch n.name {
 	case "path":
 		p.path(n.attr("d"))

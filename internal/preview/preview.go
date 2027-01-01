@@ -7,7 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // OpenLinkMsg asks for a link to be opened. URL is the raw target from the
@@ -60,12 +60,13 @@ type Preview struct {
 	theme         term.Theme
 	width, height int
 	doc           *Document
+	empty         bool   // doc has no rows
 	top           place  // first visible row
 	focus         linkID // the focused link, or noFocus
 	// asked is the source line last requested by ScrollToLine. It stays in
 	// force across new documents until the user scrolls.
 	asked  int
-	styles map[style]lipgloss.Style
+	colors palette
 
 	search  search
 	searchN int // number of the SeekMsg that may go on with it
@@ -119,6 +120,10 @@ func (p *Preview) ContentWidth() int {
 	return max(p.width-1-p.gutter()-left-right, 0)
 }
 
+// Empty reports whether the document has nothing to show, though its source may
+// hold text, such as link definitions.
+func (p *Preview) Empty() bool { return p.empty }
+
 // SetDocument shows d, keeping the current source line at the top.
 func (p *Preview) SetDocument(d *Document) {
 	p.search = search{}
@@ -129,8 +134,10 @@ func (p *Preview) SetDocument(d *Document) {
 			focus = *l
 		}
 	}
-	p.doc, p.styles = d, nil
+	p.doc, p.empty = d, false
 	if d != nil {
+		p.empty = d.below(place{}, 1) == 0
+		p.colors = palette{theme: d.theme}
 		d.forgetPictures() // some may have arrived while it was rendered
 	}
 	if d == nil {
@@ -418,31 +425,47 @@ func (p *Preview) row(sec int, blk *placed, r *row, gutter int, code []span) str
 	var b strings.Builder
 	b.WriteString(term.Gutter(p.theme, gutter, line, false))
 	b.WriteString(strings.Repeat(" ", left+int(blk.left)))
-	for i, s := range r.spans {
-		switch {
-		case len(code) > 0 && i == len(r.spans)-1:
-			for _, c := range code {
-				b.WriteString(p.style(c.sty).Render(c.text))
-			}
-		case s.link > 0 && p.focus == linkID{sec, blk.firstLink + int(s.link) - 1}:
+	for _, s := range p.colors.spans(r, code) {
+		if s.link > 0 && p.focus == (linkID{sec, blk.firstLink + int(s.link) - 1}) {
 			b.WriteString(p.doc.theme.LinkFocus.Render(s.text))
-		case s.sty&^sVerbatim == 0:
-			b.WriteString(s.text)
-		default:
-			b.WriteString(p.style(s.sty).Render(s.text))
+		} else {
+			b.WriteString(p.colors.draw(s))
 		}
 	}
 	return b.String()
 }
 
+// palette turns spans into text with escape codes.
+type palette struct {
+	theme  term.Theme
+	styles map[style]lipgloss.Style
+}
+
+// spans returns what to draw for a row, where colored code takes the place of
+// the last span.
+func (p *palette) spans(r *row, code []span) []span {
+	if len(code) == 0 || len(r.spans) == 0 {
+		return r.spans
+	}
+	last := len(r.spans) - 1
+	return append(r.spans[:last:last], code...)
+}
+
+func (p *palette) draw(s span) string {
+	if s.sty&^sVerbatim == 0 {
+		return s.text
+	}
+	return p.style(s.sty).Render(s.text)
+}
+
 // style combines the theme styles of every meaning in s. The first one that
 // sets a color wins.
-func (p *Preview) style(s style) lipgloss.Style {
+func (p *palette) style(s style) lipgloss.Style {
 	s &^= sVerbatim
 	if st, ok := p.styles[s]; ok {
 		return st
 	}
-	t := p.doc.theme
+	t := p.theme
 	st := lipgloss.NewStyle()
 	for _, m := range []struct {
 		bit style
@@ -450,7 +473,7 @@ func (p *Preview) style(s style) lipgloss.Style {
 	}{
 		{sKeyword, t.Keyword}, {sString, t.String}, {sComment, t.Comment},
 		{sNumber, t.Number}, {sFunction, t.Function}, {sType, t.Type},
-		{sLink, t.Link}, {sCode, t.Code}, {sMath, t.Math}, {sAccent, t.Accent},
+		{sCode, t.Code}, {sLink, t.Link}, {sMath, t.Math}, {sAccent, t.Accent},
 		{sHeading, t.Heading}, {sQuote, t.Quote}, {sRule, t.Rule}, {sMuted, t.Muted},
 		{sStrong, t.Strong}, {sEmphasis, t.Emphasis}, {sStrike, t.Strike}, {sMark, t.Mark},
 	} {

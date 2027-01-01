@@ -20,7 +20,7 @@ import (
 
 	_ "golang.org/x/image/webp"
 
-	"rise/internal/picture/svg"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/picture/svg"
 )
 
 const (

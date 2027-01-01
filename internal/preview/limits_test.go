@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"rise/internal/testspeed"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/testspeed"
 )
 
 // TestCutKeepsText cuts blocks that are too long, and looks for every line.

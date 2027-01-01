@@ -3,7 +3,7 @@ package preview
 import (
 	"strings"
 
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // style is a set of meanings; the widget turns it into a lipgloss style when
@@ -50,7 +50,8 @@ type row struct {
 	w     int32
 	line  int32
 	code  int32 // for code to color, index into block.langs plus one
-	pic   int32 // for a picture, index into block.pics plus one; it is the end of the row
+	pic   int32 // where pictures start, index of the first into block.pics plus one
+	pics  uint16
 	num   bool
 	cont  bool // continues the source line of the row above; set by hardWrap
 }

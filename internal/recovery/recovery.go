@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"rise/internal/fileio"
-	"rise/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
 )
 
 const (

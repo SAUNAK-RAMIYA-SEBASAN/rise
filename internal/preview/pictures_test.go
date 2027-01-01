@@ -14,8 +14,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"rise/internal/picture"
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/picture"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // pictureView shows src next to image files of 200×100 pixels, which take 20×5
@@ -290,6 +290,113 @@ func TestMathPowerOfOpenBracket(t *testing.T) {
 		b, ok := mathRows(src)
 		if s := strings.Join(b.rows, "\n"); !ok || !strings.Contains(b.rows[0], "⎞²") {
 			t.Errorf("%s: %v\n%s", src, ok, s)
+		}
+	}
+}
+
+// drawn lists the pictures as x,y width×height.
+func drawn(p *Preview) string {
+	var out []string
+	for _, im := range p.Pictures(0, 0) {
+		out = append(out, fmt.Sprintf("%d,%d %d×%d", im.X, im.Y, im.Width, im.Height))
+	}
+	return strings.Join(out, "; ")
+}
+
+func TestPicturesInTable(t *testing.T) {
+	src := "| One | Two |\n|---|--:|\n| ![first](a.png) | [![second](b.png)](https://x.y) |\n| text | ![gone](no.png) |\n\nend\n"
+	p := pictureView(t, src, 80, 40)
+	loadAll(t, p)
+	x1, y1 := find(t, p, "first")
+	x2, y2 := find(t, p, "second (https://x.y)")
+	if y1 != y2 || x2 <= x1 {
+		t.Fatalf("the words are at %d,%d and %d,%d", x1, y1, x2, y2)
+	}
+	images := p.Pictures(0, 0)
+	if len(images) != 2 || images[0].X != x1 || images[0].Y+images[0].Height != y1 || images[0].Width != 20 ||
+		images[1].Y != images[0].Y || images[1].Width != 20 {
+		t.Fatalf("%s\n%s", drawn(p), strings.Join(viewLines(p), "\n"))
+	}
+	// The second column is aligned to the right.
+	if end := x2 + len("second (https://x.y)"); images[1].X+images[1].Width > end+10 || images[1].X <= x1+20 {
+		t.Errorf("second picture at %d, its words end at %d", images[1].X, end)
+	}
+	find(t, p, "[image: gone] (no.png) not shown: not found")
+
+	// Inside other blocks, which move the whole table.
+	for _, in := range []string{"- ", "> ", "> 1. "} {
+		rest := strings.Map(func(r rune) rune {
+			if r == '>' {
+				return r
+			}
+			return ' '
+		}, in)
+		p = pictureView(t, in+strings.ReplaceAll(strings.TrimRight(src[:strings.Index(src, "\n\nend")], "\n"), "\n", "\n"+rest)+"\n", 100, 40)
+		loadAll(t, p)
+		x, y := find(t, p, "first")
+		if im := p.Pictures(0, 0); len(im) != 2 || im[0].X != x || im[0].Y+im[0].Height != y {
+			t.Errorf("in %q: words at %d,%d, %s", in, x, y, drawn(p))
+		}
+	}
+}
+
+// Without enough room, a number stands for each picture, and the pictures come
+// below the table.
+func TestPicturesBelowTable(t *testing.T) {
+	row := "| ![a one](a.png) | ![b two](b.png) | ![c three](c.png) |\n"
+	for width, list := range map[int]bool{50: false, 12: true} {
+		p := pictureView(t, "| A | B | C |\n|---|---|---|\n"+row+"\nend\n", width, 60)
+		loadAll(t, p)
+		lines := strings.Join(viewLines(p), "\n")
+		if !list {
+			_, y := find(t, p, "[1] │ [2] │ [3]")
+			_, first := find(t, p, "[1] a one")
+			if first <= y {
+				t.Fatalf("not below the table:\n%s", lines)
+			}
+			find(t, p, "[3] c three")
+		} else if !strings.Contains(lines, "B: [2]") {
+			t.Fatalf("no list:\n%s", lines)
+		}
+		images := p.Pictures(0, 0)
+		if len(images) != 3 {
+			t.Fatalf("width %d: %s\n%s", width, drawn(p), lines)
+		}
+		for i := 1; i < 3; i++ {
+			if images[i].Y < images[i-1].Y+images[i-1].Height {
+				t.Errorf("width %d: pictures overlap: %s", width, drawn(p))
+			}
+		}
+	}
+}
+
+func TestManyPicturesInTable(t *testing.T) {
+	src := "| A |\n|---|\n" + strings.Repeat("| ![x](a.png) |\n", 3*maxTablePics)
+	p := pictureView(t, src, 60, 2000)
+	loadAll(t, p)
+	if n := len(p.Pictures(0, 0)); n != maxTablePics {
+		t.Fatalf("%d pictures", n)
+	}
+	find(t, p, "[image: x] (a.png)")
+}
+
+func TestBadges(t *testing.T) {
+	const long = "https://img.shields.io/badge/works-offline-000000?logo=go&style=flat"
+	for src, want := range map[string]string{
+		"[![go](" + long + ")](https://go.dev)":                                              "[image: go] (https://go.dev)",
+		"[![ci](" + long + ")](https://github.com/someone/project/actions/workflows/ci.yml)": "[image: ci] (https://github.com/…)",
+		"![alone](" + long + ")":                                                             "[image: alone] (https://img.shields.io/…)",
+		"[![](" + long + ")](https://go.dev)":                                                "[image: ] (https://img.shields.io/…) (https://go.dev)",
+		"[![x](" + long + ")](https://good.com@evil.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaa)":       "[image: x] (https://good.com@evil.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaa)",
+		"[words](https://github.com/someone/project/actions/workflows/ci.yml)":               "words (https://github.com/someone/project/actions/workflows/ci.yml)",
+		"[![x](" + long + ")](https://github.com?aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)": "[image: x] (https://github.com/…)",
+	} {
+		p := pictureView(t, src, 120, 5)
+		if got := strings.TrimSpace(strings.Trim(viewLines(p)[0], "1 █│")); !strings.HasPrefix(got, want) {
+			t.Errorf("%s\n got %s\nwant %s", src, got, want)
+		}
+		if s := Plain(src, 300); strings.Contains(s, "…") {
+			t.Errorf("shortened in plain text: %s", s)
 		}
 	}
 }

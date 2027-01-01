@@ -1,4 +1,4 @@
-module rise
+module github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2
 
 go 1.27.5
 

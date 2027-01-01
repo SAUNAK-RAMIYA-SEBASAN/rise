@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 func TestSetText(t *testing.T) {

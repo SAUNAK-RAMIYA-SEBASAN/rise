@@ -9,8 +9,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"rise/internal/config"
-	"rise/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/config"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
 )
 
 func openMany(t *testing.T, names ...string) (*Model, string) {
@@ -131,7 +131,6 @@ func TestScrollSurvivesTabSwitch(t *testing.T) {
 	long := filepath.Join(dir, "long.md")
 	os.WriteFile(long, []byte(strings.Repeat("para\n\n", 300)), 0o644)
 	run(t, m, m.load(long, true))
-	press(t, m, "ctrl+e")
 	m.pv.ScrollToLine(200)
 	at := m.pv.TopLine()
 	press(t, m, "alt+1", "alt+3")
@@ -284,7 +283,6 @@ func TestTabFindsFarLink(t *testing.T) {
 	text := "[r]: a.md\n\n" + strings.Repeat("Some [words] in brackets, mail @ home.\n\n", 60_000) + "The [r] link.\n"
 	os.WriteFile(far, []byte(text), 0o644)
 	run(t, m, m.load(far, true))
-	press(t, m, "ctrl+e")
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	steps := 0
 	for cmd != nil && steps < 10_000 {

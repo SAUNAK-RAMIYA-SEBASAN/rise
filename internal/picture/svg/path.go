@@ -126,6 +126,7 @@ func bounds(lines []line) rect {
 type pen struct {
 	c     *canvas
 	scale float64 // from its units to pixels
+	wide  float64 // half the width of the stroke
 	lines []line
 	at    point
 	start point
@@ -162,13 +163,32 @@ func (p *pen) close() {
 	}
 }
 
-func (p *pen) steps(length float64) int {
-	n := math.Sqrt(length*p.scale) + 2
+// A line that stands in for a part of a curve may be this far from it, in
+// pixels, and a curve has at most so many of them.
+const (
+	maxOff   = 0.1
+	maxSteps = 400
+)
+
+// steps returns how many lines a curve needs. bend is the largest second
+// derivative of the curve, and turn how far it turns at most. The outer edge of
+// a wide stroke is longer than the curve itself.
+func (p *pen) steps(bend, turn float64) int {
+	n := math.Sqrt((bend + p.wide*turn*turn) * p.scale / (8 * maxOff))
 	if math.IsNaN(n) {
 		fail(ErrBroken)
 	}
-	return int(min(n, 100))
+	return int(min(math.Ceil(n), maxSteps-2)) + 2
 }
+
+// turned returns the angle between the directions a to b and b to c.
+func turned(a, b, c point) float64 {
+	x1, y1, x2, y2 := b.x-a.x, b.y-a.y, c.x-b.x, c.y-b.y
+	return math.Abs(math.Atan2(x1*y2-y1*x2, x1*x2+y1*y2))
+}
+
+// bent returns how far b is from the middle between a and c, twice.
+func bent(a, b, c point) float64 { return math.Hypot(a.x-2*b.x+c.x, a.y-2*b.y+c.y) }
 
 // along returns the place of point i of n. The first and the last are close to
 // the ends, so that corners and line ends there point in the right direction.
@@ -181,7 +201,7 @@ func distance(a, b point) float64 { return math.Hypot(a.x-b.x, a.y-b.y) }
 
 func (p *pen) cubic(b, c, to point) {
 	a := p.at
-	n := p.steps(distance(a, b) + distance(b, c) + distance(c, to))
+	n := p.steps(6*max(bent(a, b, c), bent(b, c, to)), turned(a, b, c)+turned(b, c, to))
 	for i := range n + 1 {
 		t := along(i, n)
 		s := 1 - t
@@ -193,7 +213,7 @@ func (p *pen) cubic(b, c, to point) {
 
 func (p *pen) quad(b, to point) {
 	a := p.at
-	n := p.steps(distance(a, b) + distance(b, to))
+	n := p.steps(2*bent(a, b, to), turned(a, b, to))
 	for i := range n + 1 {
 		t := along(i, n)
 		s := 1 - t
@@ -232,7 +252,7 @@ func (p *pen) arc(rx, ry, angle float64, large, sweep bool, to point) {
 	} else if !sweep && turn > 0 {
 		turn -= 2 * math.Pi
 	}
-	n := p.steps(math.Abs(turn) * max(rx, ry))
+	n := p.steps(turn*turn*max(rx, ry), turn)
 	for i := 1; i < n; i++ {
 		s, c := math.Sincos(a0 + turn*float64(i)/float64(n))
 		p.line(point{mid.x + rx*c*cos - ry*s*sin, mid.y + rx*c*sin + ry*s*cos})
@@ -445,7 +465,7 @@ func (c *canvas) stroke(l line, st style, m matrix) {
 	}
 	c.spend(10 * len(pts))
 	disc := func(at point) {
-		n := int(min(max(4*math.Sqrt(r*m.scale()), 8), 100))
+		n := int(min(max(math.Pi/math.Sqrt(2*maxOff)*math.Sqrt(r*m.scale()), 8), maxSteps))
 		round := make([]point, n)
 		for i := range round {
 			sin, cos := math.Sincos(2 * math.Pi * float64(i) / float64(n))

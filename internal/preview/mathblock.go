@@ -3,7 +3,7 @@ package preview
 import (
 	"strings"
 
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // This file draws math blocks over several rows: fractions, roots, limits,

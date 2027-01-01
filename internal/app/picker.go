@@ -12,9 +12,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"rise/internal/platform"
-	"rise/internal/preview"
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/preview"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 const (
@@ -315,7 +315,9 @@ func (m *Model) openFile() tea.Cmd {
 		return cmd
 	}
 	dir := "."
-	if m.file.Path != "" {
+	if m.atHome {
+		dir = m.home.dir
+	} else if m.file.Path != "" {
 		dir = filepath.Dir(m.file.Path)
 	}
 	return m.browse(dir, true)

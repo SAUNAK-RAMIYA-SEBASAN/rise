@@ -3,15 +3,16 @@ package preview
 import (
 	"bytes"
 	"image"
+	"math"
 	"strconv"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yuin/goldmark/ast"
 
-	"rise/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
 )
 
-// This file lays out and shows images. Only an image that is not part of a
+// This file lays out and shows images, and table.go does the same in cells. Only an image that is not part of a
 // line of text becomes a picture. Until its file was read, and when it cannot
 // be shown, its text stands in for it. The layout only asks what is known: the
 // app loads what Wanted returns, then calls PicturesChanged.
@@ -31,32 +32,39 @@ func imageIn(n ast.Node) (*ast.Image, *ast.Link) {
 	return nil, nil
 }
 
-// pictures lays out a paragraph that has nothing but images. It returns false
-// if n is something else.
-func (r *layout) pictures(n ast.Node, width int, line int32) ([]row, bool) {
-	if r.source == nil || n.Kind() != ast.KindParagraph && n.Kind() != ast.KindTextBlock {
-		return nil, false
-	}
-	some := false
+// imagePart is a piece of a paragraph or table cell that has only images: a
+// picture with the words below it, or the text of some that cannot be shown.
+type imagePart struct {
+	pic   *pic // nil for text
+	runs  []run
+	line  int32
+	width int // cells that runs need without wrapping; only for a cell
+}
+
+// images reads a paragraph or cell that has nothing but images, and at most
+// limit of them. It returns false if n is something else. want is how wide to
+// load a picture that is not known yet.
+func (r *layout) images(n ast.Node, line int32, limit int, want int32) ([]imagePart, bool) {
+	some := 0
 	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
 		r.tick()
 		if img, _ := imageIn(c); img != nil {
-			some = true
+			some++
 		} else if t, ok := c.(*ast.Text); !ok || len(bytes.TrimSpace(t.Segment.Value(r.src))) > 0 {
 			return nil, false
 		}
 	}
-	if !some {
+	if some == 0 || some > limit {
 		return nil, false
 	}
-	var out []row
+	var out []imagePart
 	var text []ast.Node // shown as text, in one paragraph
 	var notes []string
 	flush := func() {
 		if len(text) == 0 {
 			return
 		}
-		out = append(out, r.wrapRuns(r.inlines(line, func(in *inliner) {
+		out = append(out, imagePart{line: line, runs: r.inlines(line, func(in *inliner) {
 			for i, c := range text {
 				if i > 0 {
 					in.str(" ", 0, 0)
@@ -66,7 +74,7 @@ func (r *layout) pictures(n ast.Node, width int, line int32) ([]row, bool) {
 					in.str(notes[i], sMuted, 0)
 				}
 			}
-		}), width)...)
+		})})
 		text, notes = nil, nil
 	}
 	for c := n.FirstChild(); c != nil && !r.stopped(); c = c.NextSibling() {
@@ -80,7 +88,7 @@ func (r *layout) pictures(n ast.Node, width int, line int32) ([]row, bool) {
 		}
 		target := string(unescape(img.Destination))
 		r.charge(rowCost + len(target))
-		p := pic{target: target}
+		p := pic{target: target, want: want}
 		if known := r.source.Get(target); known != nil {
 			p.loaded, p.known = true, *known
 			p.known.Image = nil
@@ -100,16 +108,9 @@ func (r *layout) pictures(n ast.Node, width int, line int32) ([]row, bool) {
 			continue
 		}
 		flush()
-		cols, rows := r.source.Cells(&p.known, width)
-		p.cols, p.rows = int32(cols), int32(rows)
-		r.pics = append(r.pics, p)
 		at := r.lineOf(c, line)
-		for i := range rows {
-			r.chargeRow()
-			out = append(out, row{spans: []span{spaces(cols)}, w: int32(cols), line: at, num: i == 0, pic: int32(len(r.pics))})
-		}
 		// The words below it matter where a picture is only coarse blocks.
-		out = append(out, r.wrapRuns(r.inlines(at, func(in *inliner) {
+		out = append(out, imagePart{pic: &p, line: at, runs: r.inlines(at, func(in *inliner) {
 			if link == nil {
 				in.children(img, sMuted, 0)
 				return
@@ -129,10 +130,45 @@ func (r *layout) pictures(n ast.Node, width int, line int32) ([]row, bool) {
 			} else {
 				in.target(dest, 0, id)
 			}
-		}), width)...)
+		})})
 	}
 	flush()
 	return out, true
+}
+
+// pictures lays out a paragraph that has nothing but images. It returns false
+// if n is something else.
+func (r *layout) pictures(n ast.Node, width int, line int32) ([]row, bool) {
+	if r.source == nil || n.Kind() != ast.KindParagraph && n.Kind() != ast.KindTextBlock {
+		return nil, false
+	}
+	parts, ok := r.images(n, line, math.MaxInt, 0)
+	if !ok {
+		return nil, false
+	}
+	var out []row
+	for _, p := range parts {
+		if p.pic != nil {
+			rows := r.picture(p, width)
+			r.pics = append(r.pics, *p.pic)
+			rows[0].pic, rows[0].pics = int32(len(r.pics)), 1
+			out = append(out, rows...)
+		}
+		out = append(out, r.wrapRuns(p.runs, width)...)
+	}
+	return out, true
+}
+
+// picture returns the empty rows that a picture is drawn over.
+func (r *layout) picture(p imagePart, width int) []row {
+	cols, rows := r.source.Cells(&p.pic.known, width)
+	p.pic.cols, p.pic.rows = int32(cols), int32(rows)
+	out := make([]row, rows)
+	for i := range out {
+		r.chargeRow()
+		out[i] = row{spans: []span{spaces(cols)}, w: int32(cols), line: p.line, num: i == 0}
+	}
+	return out
 }
 
 func linkTo(dest []byte) link { return link{url: string(dest)} }
@@ -234,7 +270,7 @@ func (p *Preview) Wanted() func() {
 	if d == nil || d.pictures == nil || p.height == 0 || len(d.sections) == 0 {
 		return nil
 	}
-	target, near, ok := "", "", false
+	var target, near *pic
 	d.eachBlock(d.move(p.top, -p.height), 3*p.height, func(at place, b *placed) bool {
 		if len(b.pics) == 0 {
 			return true
@@ -243,7 +279,8 @@ func (p *Preview) Wanted() func() {
 		if top < 0 {
 			top = -d.distance(at, p.top, 2*p.height+len(b.rows))
 		}
-		for _, pc := range b.pics {
+		for i := range b.pics {
+			pc := &b.pics[i]
 			first, last := top, top+len(b.rows)
 			if pc.rows > 0 {
 				first = top + int(pc.row)
@@ -253,23 +290,24 @@ func (p *Preview) Wanted() func() {
 				continue
 			}
 			visible := first < p.height && last > 0
-			if (near == "" || visible) && d.pictures.Need(pc.target, visible) {
+			if (near == nil || visible) && d.pictures.Need(pc.target, visible, int(pc.want)) {
 				if visible {
-					target, ok = pc.target, true
+					target = pc
 					return false
 				}
-				near, ok = pc.target, true
+				near = pc
 			}
 		}
 		return true
 	})
-	if target == "" {
+	if target == nil {
 		target = near
 	}
-	if !ok {
+	if target == nil {
 		return nil
 	}
-	return func() { d.pictures.Load(target) }
+	name, want := target.target, int(target.want)
+	return func() { d.pictures.Load(name, want) }
 }
 
 // eachBlock calls f for the blocks in the rows after from, until it returns
@@ -324,7 +362,7 @@ func (p *Preview) Pictures(x, y int) []tea.Image {
 			if known == nil || known.Image == nil {
 				continue
 			}
-			col := p.gutter() + left + int(b.left) + int(b.rows[pc.row].w-pc.cols)
+			col := p.gutter() + left + int(b.left) + int(b.rows[pc.row].w-pc.after-pc.cols)
 			out = append(out, tea.Image{
 				Image: known.Image, X: x + col, Y: y + first,
 				Width: int(pc.cols), Height: int(pc.rows), Clip: &clip,

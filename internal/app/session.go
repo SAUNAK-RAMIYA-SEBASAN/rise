@@ -4,31 +4,70 @@ import (
 	"slices"
 	"time"
 
-	"rise/internal/config"
-	"rise/internal/editor"
-	"rise/internal/fileio"
-	"rise/internal/platform"
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/config"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/editor"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
 )
 
-// This file reopens the tabs of the last time.
+// This file reopens the tabs of the last time, when the user asks for them.
 
-// reopenFor is how long the start may wait for the old files. One on a network
+// reopenFor is how long to wait for the old files. One on a network
 // drive that is gone could take much longer.
 var reopenFor = 2 * time.Second
 
-// maxFailed is how many starts a file that cannot be opened is remembered. Its
+// maxFailed is how many times a file that cannot be opened is remembered. Its
 // drive may only be unplugged.
 const maxFailed = 5
 
 var loadFile = fileio.Load
 
-// Resume returns the program with the tabs that were open when it last ended.
-func Resume(store *config.Store) *Model {
-	c, _ := store.Load() // the defaults if it is damaged, as New does
-	old := store.Session()
-	if !c.RestoreTabs || len(old.Tabs) == 0 {
-		return New(store)
+// lastMsg is what was read of the tabs of the last time.
+type lastMsg struct {
+	id     int
+	files  []*fileio.File
+	same   map[*fileio.File]*tab // had the file open already
+	spots  []config.Spot         // where the reader was in each of them
+	missed []config.Spot         // could not be opened
+	news   int                   // of those, for the first time
+	active int
+}
+
+// openLast opens the tabs that were open when the program last ended.
+func (m *Model) openLast() tea.Cmd {
+	old := m.home.last
+	if len(old.Tabs) == 0 || m.home.used {
+		return nil
 	}
+	m.loading = true
+	m.loadID++
+	id := m.loadID
+	open := map[*tab]string{}
+	for _, t := range m.tabs {
+		if t.file.Path != "" {
+			open[t] = t.file.Path
+		}
+	}
+	return tea.Batch(m.wait(), func() tea.Msg {
+		msg := readLast(old)
+		msg.id = id
+		// The same file can have two paths, through a link for example.
+		msg.same = map[*fileio.File]*tab{}
+		for _, f := range msg.files {
+			for t, path := range open {
+				if platform.SamePath(path, f.Path) || platform.SameFile(path, f.Path) {
+					msg.same[f] = t // opened from the list in the meantime
+				}
+			}
+		}
+		return msg
+	})
+}
+
+func readLast(old config.Session) lastMsg {
+	old.Tabs = slices.Clone(old.Tabs)
 	type result struct {
 		file *fileio.File
 		err  error
@@ -60,7 +99,7 @@ func Resume(store *config.Store) *Model {
 		}
 		if r.err != nil {
 			if t.Failed == 0 {
-				news++ // say it once, not at every start
+				news++ // say it once, not every time
 			}
 			if t.Failed++; t.Failed <= maxFailed {
 				missed = append(missed, t)
@@ -75,22 +114,52 @@ func Resume(store *config.Store) *Model {
 		}
 		files, spots = append(files, r.file), append(spots, t)
 	}
-	m := New(store, files...)
-	m.missed = missed
-	for i, s := range spots {
-		t := m.tabs[i]
-		t.ed.Place(editor.Position{Line: s.Line, Col: s.Col}, s.Top)
-		if s.Preview {
-			t.mode, t.pendingLine = modePreview, s.Top
+	return lastMsg{files: files, spots: spots, missed: missed, news: news, active: active}
+}
+
+func (m *Model) lastReady(msg lastMsg) tea.Cmd {
+	if msg.id != m.loadID || !m.loading {
+		return nil
+	}
+	m.loading, m.dialog = false, dialogNone
+	m.home.used, m.missed = true, msg.missed
+	var cmds []tea.Cmd
+	old := m.tab
+	var show *tab
+	for i, f := range msg.files {
+		t := msg.same[f]
+		if !slices.Contains(m.tabs, t) {
+			t = nil
+		}
+		if t == nil {
+			t = m.add(f)
+			s := msg.spots[i]
+			t.ed.Place(editor.Position{Line: s.Line, Col: s.Col}, s.Top)
+			if s.Preview {
+				t.mode, t.pendingLine, t.moved = modePreview, s.Top, true
+			} else {
+				t.mode = modeEdit // as it was left
+			}
+			cmds = append(cmds, t.count())
+		}
+		t.listed = false
+		if i == msg.active {
+			show = t
 		}
 	}
-	if len(files) > 0 {
-		m.choose(m.tabs[active])
+	if show != nil {
+		m.choose(show)
+		if old.blank() {
+			m.remove(old)
+		}
 	}
-	if news > 0 && m.notice.text == "" {
-		m.notice = noticeMsg{plural(news, "file", "files") + " from the last time could not be opened", true}
+	switch {
+	case msg.news > 0:
+		cmds = append(cmds, m.say(plural(msg.news, "file", "files")+" from the last time could not be opened", true))
+	case show == nil:
+		cmds = append(cmds, m.say("None of these files is there any more", true))
 	}
-	return m
+	return tea.Batch(cmds...)
 }
 
 var closed = func() <-chan time.Time {
@@ -107,7 +176,7 @@ func Piped(store *config.Store, file *fileio.File) *Model {
 	return m
 }
 
-// keepSession writes down what Resume needs. A window that only shows piped
+// keepSession writes down what openLast needs. A window that only shows piped
 // text leaves the tabs of the last one alone.
 func (m *Model) keepSession() {
 	if !m.config.RestoreTabs {
@@ -134,7 +203,7 @@ func (m *Model) keepSession() {
 		}
 		s.Tabs = append(s.Tabs, spot)
 	}
-	if m.piped && len(s.Tabs) == 0 {
+	if (m.piped || m.home != nil && !m.home.used) && len(s.Tabs) == 0 {
 		return
 	}
 	for _, t := range m.missed {

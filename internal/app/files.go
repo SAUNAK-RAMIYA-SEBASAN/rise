@@ -10,17 +10,27 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"rise/internal/config"
-	"rise/internal/editor"
-	"rise/internal/fileio"
-	"rise/internal/platform"
-	"rise/internal/preview"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/config"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/editor"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/preview"
 )
 
 // add opens file in a new tab at the end, without showing it.
+// firstMode is the view a file opens in. Most are opened to be read, but there
+// is nothing to read in a new one, and only Markdown looks right in Preview.
+func firstMode(file *fileio.File) mode {
+	if file.Exists && platform.IsMarkdownName(file.Path) && strings.TrimSpace(file.Text) != "" {
+		return modePreview
+	}
+	return modeEdit
+}
+
 func (m *Model) add(file *fileio.File) *tab {
 	m.lastDoc++
-	t := &tab{file: file, doc: m.lastDoc, ed: editor.New(file.Text, m.theme), pv: preview.New(m.theme)}
+	first := firstMode(file)
+	t := &tab{mode: first, file: file, doc: m.lastDoc, ed: editor.New(file.Text, m.theme), pv: preview.New(m.theme)}
 	file.Text = "" // the editor owns the text now
 	m.tabs = append(m.tabs, t)
 	t.apply(m)
@@ -46,6 +56,7 @@ func (t *tab) dropPreview(m *Model) {
 		if t.mode == modePreview && t.pendingLine != t.previewStart {
 			// Edit follows the scrolling, as it would on a toggle.
 			t.ed.ScrollToLine(t.pendingLine)
+			t.moved = true
 		}
 	}
 	t.rendered, t.rendering, t.failed = false, false, false
@@ -56,6 +67,7 @@ func (t *tab) dropPreview(m *Model) {
 
 // choose shows t.
 func (m *Model) choose(t *tab) {
+	m.atHome = false
 	if m.tab == t {
 		return
 	}
@@ -94,7 +106,8 @@ func (m *Model) newTab() tea.Cmd {
 	return m.count()
 }
 
-// remove takes t away. There is always one tab left.
+// remove takes t away. There is always one tab left, and without files the list
+// is shown, if there is one.
 func (m *Model) remove(t *tab) tea.Cmd {
 	i := slices.Index(m.tabs, t)
 	if i < 0 {
@@ -103,7 +116,8 @@ func (m *Model) remove(t *tab) tea.Cmd {
 	if t.cancel != nil {
 		t.cancel()
 	}
-	if len(m.tabs) == 1 {
+	last := len(m.tabs) == 1
+	if last {
 		m.add(&fileio.File{})
 	}
 	next := i + 1
@@ -114,6 +128,10 @@ func (m *Model) remove(t *tab) tea.Cmd {
 		m.choose(m.tabs[next])
 	}
 	m.tabs = slices.Delete(m.tabs, i, i+1)
+	if last && m.home != nil {
+		m.atHome = true
+		return m.searchHome()
+	}
 	return nil
 }
 
@@ -424,9 +442,11 @@ func (m *Model) opened(msg loadedMsg) tea.Cmd {
 	}
 	old := m.tab
 	t := m.add(msg.file)
-	t.mode = old.mode
+	if m.atHome {
+		t.listed, t.listedVer, t.noText = true, t.ed.Version(), t.mode == modeEdit
+	}
 	m.choose(t)
-	if old.file.Path == "" && old.ed.Text() == "" && !old.ed.Dirty() && !old.saving {
+	if old.blank() {
 		m.remove(old) // an untouched untitled tab has served its purpose
 	}
 	return tea.Batch(m.count(), m.remember(t.file, true))

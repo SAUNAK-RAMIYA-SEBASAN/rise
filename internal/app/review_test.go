@@ -14,10 +14,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"rise/internal/config"
-	"rise/internal/fileio"
-	"rise/internal/preview"
-	"rise/internal/testspeed"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/config"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/preview"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/testspeed"
 )
 
 func files(t *testing.T, names ...string) (*Model, string) {

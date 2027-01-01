@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"rise/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
 )
 
 func TestCopies(t *testing.T) {

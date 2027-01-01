@@ -19,9 +19,9 @@ import (
 	east "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
 
-	"rise/internal/picture"
-	"rise/internal/platform"
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/picture"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // maxTextWidth is where text stops growing and is centered instead, unless
@@ -49,6 +49,7 @@ type Options struct {
 	Theme     term.Theme
 	MaxText   int             // widest text column; 0 means 100
 	Highlight bool            // color code blocks
+	NoColor   bool            // the terminal shows no colors, so that other cues are needed
 	Pictures  *picture.Source // nil shows the text of images only
 }
 
@@ -77,6 +78,9 @@ type pic struct {
 	loaded     bool            // false if nothing was known
 	cols, rows int32           // 0 if it is shown as text
 	row        int32           // its first row, relative to the block
+	off        int32           // the same, relative to the row that refers to it
+	after      int32           // cells of its first row that come after it
+	want       int32           // how wide to load it, in cells; 0 for as wide as the view
 }
 
 // block is one rendered top-level block, or some items of a long list.
@@ -118,10 +122,12 @@ type layout struct {
 	calls int
 	src   []byte
 	lines *lineIndex
-	full  int // cells available to tables and code
-	width int // cells available to text
-	min   int // indentation stops when less than this would remain
-	plain bool
+	full  int  // cells available to tables and code
+	width int  // cells available to text
+	min   int  // indentation stops when less than this would remain
+	plain bool // printed, so there is nothing to click
+	marks bool // show ~~ and ==, since nothing else tells
+	ticks bool // show the backticks of code
 	color bool // color code blocks
 
 	digits int // width of the numbers of the next list, if known
@@ -225,9 +231,19 @@ func (r *layout) top(n ast.Node, line, margin int) *block {
 		b.rows = r.block(n, r.width, 0)
 	}
 	b.langs, b.pics = r.langs, r.pics
-	for y := len(b.rows) - 1; y >= 0 && len(b.pics) > 0; y-- {
-		if i := b.rows[y].pic; i > 0 {
-			b.pics[i-1].row = int32(y)
+	if len(b.pics) > 0 {
+		placed := make([]bool, len(b.pics))
+		for y, row := range b.rows {
+			for i := int(row.pic); i < int(row.pic)+int(row.pics); i++ {
+				p := &b.pics[i-1]
+				p.row = int32(y) + p.off
+				placed[i-1] = int(p.row+p.rows) <= len(b.rows)
+			}
+		}
+		for i := range b.pics {
+			if !placed[i] { // cut off when the budget was used up
+				b.pics[i].rows = 0
+			}
 		}
 	}
 	b.finish(r.links)
@@ -670,16 +686,22 @@ func (in *inliner) node(n ast.Node, sty style, link int32) {
 	case *ast.String:
 		in.add(n.Value, sty, link)
 	case *ast.CodeSpan:
-		// The backticks stay, as the cue that does not depend on color.
-		sty |= sCode | sVerbatim
-		in.str("`", sty, link)
+		// Without color the backticks stay, or nothing would tell that it is
+		// code. They also stay around spaces, which could not be seen.
+		sty |= sCode | sEmphasis | sVerbatim
+		ticks := r.ticks || blankCode(n, r.src)
+		if ticks {
+			in.str("`", sty, link)
+		}
 		for c := n.FirstChild(); c != nil; c = c.NextSibling() {
 			if t, ok := c.(*ast.Text); ok {
 				in.line = r.lineAt(t.Segment.Start)
 				in.add(t.Segment.Value(r.src), sty, link)
 			}
 		}
-		in.str("`", sty, link)
+		if ticks {
+			in.str("`", sty, link)
+		}
 	case *ast.Emphasis:
 		if n.Level > 1 {
 			sty |= sStrong
@@ -725,8 +747,14 @@ func (in *inliner) node(n ast.Node, sty style, link int32) {
 		in.children(n, sty|sAccent, link)
 		in.str("]", sty|sAccent, link)
 		dest := unescape(n.Destination)
+		if link > 0 && !r.marks && isWeb(dest) && n.HasChildren() {
+			return // a badge: what follows is where it leads
+		}
 		if len(dest) > 60 && bytes.EqualFold(dest[:5], []byte("data:")) {
 			dest = append(bytes.Clone(dest[:40]), "…"...) // embedded data, not a place
+		}
+		if !r.marks {
+			dest = shortWeb(dest)
 		}
 		in.target(dest, sty, link)
 	case *east.FootnoteLink:
@@ -738,12 +766,42 @@ func (in *inliner) node(n ast.Node, sty style, link int32) {
 	}
 }
 
+func blankCode(n ast.Node, src []byte) bool {
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if t, ok := c.(*ast.Text); ok && len(bytes.TrimSpace(t.Segment.Value(src))) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func isWeb(dest []byte) bool {
+	s := strings.ToLower(string(dest[:min(len(dest), 8)]))
+	return strings.HasPrefix(s, "http://") || s == "https://"
+}
+
+// shortWeb leaves out what comes after the name of the server in a long web
+// address, so that a row of badges does not fill the screen. An address that
+// could be read in two ways stays whole.
+func shortWeb(dest []byte) []byte {
+	const long = 40
+	if len(dest) <= long || !isWeb(dest) || bytes.ContainsAny(dest, "@\\") {
+		return dest
+	}
+	from := bytes.Index(dest, []byte("//")) + 2
+	n := bytes.IndexAny(dest[from:], "/?#")
+	if n <= 0 || from+n+4 >= len(dest) {
+		return dest
+	}
+	return append(bytes.Clone(dest[:from+n]), "/…"...)
+}
+
 func (in *inliner) marked(n ast.Node, mark string, sty style, link int32) {
-	if in.r.plain {
+	if in.r.marks {
 		in.str(mark, sty, link)
 	}
 	in.children(n, sty, link)
-	if in.r.plain {
+	if in.r.marks {
 		in.str(mark, sty, link)
 	}
 }
@@ -762,6 +820,9 @@ func (in *inliner) link(n ast.Node, dest []byte, sty style) {
 	start := len(in.buf)
 	in.children(n, sty|sLink, id)
 	if !bytes.Equal(in.buf[start:], dest) {
+		if img, _ := imageIn(n); img != nil && !in.r.marks && isWeb(img.Destination) {
+			dest = shortWeb(dest)
+		}
 		in.target(dest, sty, id)
 	}
 }

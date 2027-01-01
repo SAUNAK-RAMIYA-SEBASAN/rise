@@ -15,14 +15,14 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 
-	"rise/internal/config"
-	"rise/internal/editor"
-	"rise/internal/fileio"
-	"rise/internal/picture"
-	"rise/internal/platform"
-	"rise/internal/preview"
-	"rise/internal/recovery"
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/config"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/editor"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/picture"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/preview"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/recovery"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 type mode int
@@ -42,6 +42,7 @@ const (
 	dialogPicker
 	dialogConflict // two versions of the current file
 	dialogRecover  // copies left by a crash
+	dialogDiff     // the differences that one of the last two is about, on a whole page
 	dialogWait     // blocks editing until a save or load that m.then or m.loading needs is done
 )
 
@@ -119,6 +120,7 @@ type tab struct {
 	tickedVer    uint64 // the same, but with the check boxes ticked since
 	pendingLine  int    // where to scroll once the render arrives, or -1
 	previewStart int    // the preview's top line when it was last opened
+	moved        bool   // the reader has gone elsewhere, so the caret has to follow
 
 	saving   bool
 	savingV  uint64
@@ -138,7 +140,12 @@ type tab struct {
 	gone     bool         // the file was deleted
 	conflict bool         // the disk holds seen, which is not what this tab is based on
 	seen     fileio.State
-	given    bool // the user chose not to wait for its save, while m.then is set
+	asked    fileio.State // the version that the open question is about
+	given    bool         // the user chose not to wait for its save, while m.then is set
+
+	listed    bool   // opened from the file list
+	listedVer uint64 // the version it had then
+	noText    bool   // and there was nothing to read
 }
 
 // Model is the whole program. The current tab is embedded.
@@ -152,7 +159,11 @@ type Model struct {
 	store         *config.Store
 	config        config.Config
 	width, height int
-	reading       bool // preview without the bars
+	reading       bool      // preview without the bars
+	home          *home     // the file list; nil if rise was started with a file
+	atHome        bool      // it is on the screen
+	diff          *diffView // while dialogDiff is open
+	diffs         int
 	cache         *preview.Cache
 
 	pictures   *picture.Store
@@ -172,8 +183,12 @@ type Model struct {
 	lastAt         time.Time
 	clickX, clickY int // the last click in Preview
 	clickAt        time.Time
-	inputs         int  // key presses and clicks so far
-	noWait         bool // the user chose not to wait for the settings, while m.then is set
+	lastClick      clicked
+	waiting        waiting
+	heldTime       time.Duration // the longest pause before a held key repeats
+	repeatTime     time.Duration // and the longest one between two repeats
+	inputs         int           // key presses and clicks so far
+	noWait         bool          // the user chose not to wait for the settings, while m.then is set
 	now            func() time.Time
 	waitID         int
 	slow           bool                   // the wait takes so long that giving up is offered
@@ -218,6 +233,7 @@ func New(store *config.Store, files ...*fileio.File) *Model {
 	if m.config, err = store.Load(); err != nil {
 		m.notice = noticeMsg{oneLine(err.Error()), true}
 	}
+	m.Keyboard(0, 0)
 	m.Protect("")
 	m.copies = map[int]uint64{}
 	m.picker.input = newInput(th)
@@ -249,6 +265,9 @@ func later(d time.Duration, msg tea.Msg) tea.Cmd {
 // Init implements tea.Model.
 func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.later(checkEvery, checkTickMsg{})}
+	if m.home != nil {
+		cmds = append(cmds, m.searchHome())
+	}
 	var paths []string
 	for _, t := range m.tabs {
 		cmds = append(cmds, t.count())
@@ -296,6 +315,9 @@ func (m *Model) resize() {
 	m.input.SetWidth(max(1, min(60, m.width-6)))
 	m.picker.input.SetWidth(max(1, min(pickerWidth, m.width-4)-2))
 	m.find.setWidth(m.width)
+	if m.home != nil {
+		m.home.input.SetWidth(max(1, min(60, m.width-10)))
+	}
 }
 
 // Update implements tea.Model.
@@ -309,8 +331,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmd, m.render(), m.loadPicture(), m.protect())
 }
 
-// receive holds back input while the clipboard is in use.
+// receive handles a message, and input that was kept back before it.
 func (m *Model) receive(msg tea.Msg) tea.Cmd {
+	if m.quitting {
+		return nil
+	}
+	msgs, cmd := m.sort(msg)
+	cmds := []tea.Cmd{cmd}
+	before := m.place()
+	for _, msg := range msgs {
+		switch msg.(type) {
+		case tea.KeyPressMsg, tea.PasteMsg, tea.MouseMsg:
+			if m.dialog != dialogNone && m.place() != before {
+				continue // the one before it has brought up a question
+			}
+		}
+		cmds = append(cmds, m.inTurn(msg))
+	}
+	return tea.Batch(cmds...)
+}
+
+// inTurn handles msg unless the clipboard is in use.
+func (m *Model) inTurn(msg tea.Msg) tea.Cmd {
 	if m.quitting {
 		return nil
 	}
@@ -424,6 +466,12 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		m.configure(msg.config)
 	case filesMsg:
 		m.filesReady(msg)
+	case homeMsg:
+		return m.filesFound(msg)
+	case diffMsg:
+		return m.diffReady(msg)
+	case lastMsg:
+		return m.lastReady(msg)
 
 	case tea.FocusMsg:
 		m.pictures.Recheck()
@@ -525,7 +573,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 			return m.pasteInput(msg.Content)
 		}
 		if m.dialog == dialogNone {
-			if m.mode == modeEdit {
+			if m.mode == modeEdit && !m.atHome {
 				msg.Content = term.Clean(msg.Content)
 				m.ed.Update(msg)
 			}
@@ -551,11 +599,24 @@ func (m *Model) activeInput() *textinput.Model {
 	case dialogPicker:
 		return &m.picker.input
 	case dialogNone:
+		if m.atHome {
+			if m.home.finding {
+				return &m.home.input
+			}
+			return nil
+		}
 		if m.bars() {
 			return m.find.active()
 		}
 	}
 	return nil
+}
+
+func (m *Model) homeInput() *textinput.Model {
+	if m.home == nil {
+		return nil
+	}
+	return &m.home.input
 }
 
 // updateInput sends msg to the active text field and acts on the new text.
@@ -583,6 +644,8 @@ func (m *Model) updateInput(msg tea.Msg) tea.Cmd {
 		switch in {
 		case &m.picker.input:
 			m.picker.filter()
+		case m.homeInput():
+			m.home.filter()
 		case &m.find.query:
 			m.search()
 		}
@@ -607,7 +670,7 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 	// A key held a little too long must not answer a question that has just
 	// appeared. Not every terminal says that a key is repeating.
 	now, name := m.now(), msg.String()
-	held := msg.IsRepeat || name == m.lastKey && now.Sub(m.lastAt) < 700*time.Millisecond
+	held := msg.IsRepeat || name == m.lastKey && now.Sub(m.lastAt) < m.heldTime
 	m.lastKey, m.lastAt = name, now
 	m.clickAt = time.Time{}
 	m.inputs++
@@ -661,6 +724,8 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 		return m.conflictKey(name, held)
 	case dialogRecover:
 		return m.recoverKey(name, held)
+	case dialogDiff:
+		return m.diffKey(name, held)
 	case dialogPicker:
 		return m.pickerKey(msg)
 	case dialogWait:
@@ -691,6 +756,9 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 		return m.updateInput(msg)
 	}
 
+	if m.atHome {
+		return m.homeKey(msg, held)
+	}
 	if cmd, done := m.findKey(msg); done {
 		return cmd
 	}
@@ -711,6 +779,8 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 			return m.help()
 		case key.Matches(msg, keys.Reading), m.reading && msg.String() == "esc":
 			return m.toggleReading()
+		case m.home != nil && name == "esc":
+			return m.goHome()
 		}
 		if held && name == "enter" {
 			return nil // or a held key would start one program after the other
@@ -718,6 +788,11 @@ func (m *Model) keyPress(msg tea.KeyPressMsg) tea.Cmd {
 		return m.pv.Update(msg)
 	}
 	switch {
+	case name == "esc" && m.nothingYet():
+		if held {
+			return nil
+		}
+		return m.goHome()
 	case key.Matches(msg, keys.Copy):
 		return m.copy()
 	case key.Matches(msg, keys.Cut):
@@ -758,12 +833,35 @@ func (m *Model) toClipboard() tea.Cmd {
 	})
 }
 
+// clicked says when a click came and what was on the screen.
+type clicked struct {
+	at     time.Time
+	x, y   int
+	doc    int
+	home   bool
+	dialog dialog
+}
+
 func (m *Model) mouse(msg tea.MouseMsg) tea.Cmd {
 	p := msg.Mouse()
 	_, click := msg.(tea.MouseClickMsg)
 	click = click && p.Button == tea.MouseLeft
 	if click {
 		m.inputs++
+		// The second half of a double click must not hit what the first one has
+		// brought up. In the top row, clicks are meant to follow each other.
+		now := clicked{m.now(), p.X, p.Y, m.doc, m.atHome, m.dialog}
+		last := m.lastClick
+		if now.at.Sub(last.at) < 500*time.Millisecond && p.Y > 0 && (now.doc != last.doc || now.home != last.home || now.dialog != last.dialog) {
+			if max(p.X-last.x, last.x-p.X) <= 1 && p.Y == last.y {
+				m.lastClick.at = now.at // the third one must not either
+			}
+			return nil
+		}
+		m.lastClick = now
+		if p.Y == 0 && m.dialog == dialogNone && !m.atHome {
+			defer func() { m.lastClick = clicked{now.at, p.X, p.Y, m.doc, m.atHome, m.dialog} }()
+		}
 	}
 	wheel := 0
 	if _, ok := msg.(tea.MouseWheelMsg); ok {
@@ -788,8 +886,16 @@ func (m *Model) mouse(msg tea.MouseMsg) tea.Cmd {
 		return nil
 	case dialogPicker:
 		return m.pickerMouse(p, click, wheel)
+	case dialogDiff:
+		if wheel != 0 {
+			m.diffScroll(wheel)
+		}
+		return nil
 	default:
 		return nil
+	}
+	if m.atHome {
+		return m.homeMouse(p, click, wheel)
 	}
 	top, h := m.body()
 	if !m.dragging && (p.Y < top || p.Y >= top+h) {
@@ -905,18 +1011,27 @@ func (m *Model) toggle(to mode) {
 	// never moved.
 	if m.pendingLine < 0 && m.pv.TopLine() != m.previewStart {
 		m.ed.ScrollToLine(m.pv.TopLine())
+		m.moved = true
 	}
+	// Whatever is typed now belongs to what is on the screen. Without the
+	// reader moving, the caret stays where the user left it.
+	if _, _, ok := m.ed.Cursor(); m.moved && !ok && m.width > 0 {
+		top := m.ed.TopLine()
+		m.ed.Place(editor.Position{Line: top}, top)
+	}
+	m.moved = false
 }
 
 // options are the settings a rendered document depends on.
 type options struct {
 	Width, MaxText int
 	Highlight      bool
+	NoColor        bool
 	Pictures       picture.Source // zero if images are shown as text
 }
 
 func (m *Model) options() options {
-	return options{m.pv.ContentWidth(), m.config.TextWidth, m.config.Colors, m.pictureSource()}
+	return options{m.pv.ContentWidth(), m.config.TextWidth, m.config.Colors, m.noColor, m.pictureSource()}
 }
 
 // render starts a background render if the visible preview is out of date.
@@ -937,7 +1052,7 @@ func (m *Model) render() tea.Cmd {
 	m.failed = false
 	m.rendering, m.renderedVer, m.renderedOpt = true, v, opt
 	doc, id, text, cache := m.doc, m.renderID, m.ed.Text(), m.cache
-	full := preview.Options{Width: opt.Width, MaxText: opt.MaxText, Highlight: opt.Highlight, Theme: m.theme}
+	full := preview.Options{Width: opt.Width, MaxText: opt.MaxText, Highlight: opt.Highlight, NoColor: opt.NoColor, Theme: m.theme}
 	if opt.Pictures.Store != nil {
 		full.Pictures = &opt.Pictures
 	}

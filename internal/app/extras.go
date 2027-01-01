@@ -7,8 +7,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"rise/internal/platform"
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // tick turns a check box on or off that was clicked in Preview. Its offset is
@@ -73,6 +73,7 @@ type dropMsg struct {
 	mode    mode
 	version uint64
 	inputs  int
+	home    bool
 	paths   []string
 }
 
@@ -82,7 +83,7 @@ func (m *Model) pasted(text string) tea.Cmd {
 	if len(paths) == 0 {
 		return nil
 	}
-	msg := dropMsg{doc: m.doc, mode: m.mode, version: m.ed.Version(), inputs: m.inputs}
+	msg := dropMsg{doc: m.doc, mode: m.mode, version: m.ed.Version(), inputs: m.inputs, home: m.atHome}
 	return func() tea.Msg {
 		for _, p := range paths {
 			if platform.ThroughLink(p) {
@@ -100,10 +101,10 @@ func (m *Model) pasted(text string) tea.Cmd {
 }
 
 func (m *Model) dropReady(msg dropMsg) tea.Cmd {
-	if m.dialog != dialogNone || msg.doc != m.doc || msg.mode != m.mode || msg.version != m.ed.Version() || msg.inputs != m.inputs {
+	if m.dialog != dialogNone || msg.doc != m.doc || msg.mode != m.mode || msg.version != m.ed.Version() || msg.inputs != m.inputs || msg.home != m.atHome {
 		return nil // the user has moved on
 	}
-	if m.mode == modePreview {
+	if m.atHome || m.mode == modePreview { // nothing went into a text
 		return m.loadAll(msg.paths)
 	}
 	m.drop = msg
@@ -114,7 +115,7 @@ func (m *Model) dropReady(msg dropMsg) tea.Cmd {
 func (m *Model) takeDrop() (tea.Cmd, bool) {
 	d := m.drop
 	m.drop = dropMsg{}
-	if len(d.paths) == 0 || m.notice.text != dropHint || m.footer() <= m.find.rows() || m.width < len(dropHint)+4 || d.doc != m.doc || d.version != m.ed.Version() || m.mode != modeEdit {
+	if len(d.paths) == 0 || m.notice.text != dropHint || m.footer() <= m.find.rows() || m.width < len(dropHint)+4 || d.doc != m.doc || d.version != m.ed.Version() || m.mode != modeEdit || m.atHome {
 		return nil, false
 	}
 	m.ed.Undo() // the path that went into the text

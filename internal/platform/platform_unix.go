@@ -10,7 +10,17 @@ import (
 	"path/filepath"
 	"runtime"
 	"syscall"
+	"time"
 )
+
+// Hidden is for Windows; here, the names of hidden files start with a dot.
+func Hidden(os.FileInfo) bool { return false }
+
+// KeyRepeat is not known here.
+func KeyRepeat() (delay, every time.Duration) { return 0, 0 }
+
+// EscapeCodes has nothing to do here: every terminal knows escape codes.
+func EscapeCodes(*os.File) (undo func(), ok bool) { return func() {}, true }
 
 // Replace moves tmp over dst and makes the change durable.
 func Replace(tmp, dst string) error {

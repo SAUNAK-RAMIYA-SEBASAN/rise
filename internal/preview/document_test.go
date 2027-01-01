@@ -10,8 +10,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"rise/internal/term"
-	"rise/internal/testspeed"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/testspeed"
 )
 
 // mixture has enough of everything for many parts, some of them heavy.

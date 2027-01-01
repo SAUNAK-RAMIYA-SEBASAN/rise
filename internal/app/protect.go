@@ -8,9 +8,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"rise/internal/fileio"
-	"rise/internal/platform"
-	"rise/internal/recovery"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/fileio"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/recovery"
 )
 
 // This file protects the user's text: it notices what other programs do to the
@@ -125,6 +125,9 @@ func (m *Model) filesChecked(msg checkedMsg) tea.Cmd {
 			continue
 		}
 		cmds = append(cmds, m.diskIs(t, c.now, c.file))
+		if d := m.diff; m.dialog == dialogDiff && d.back == dialogConflict && d.ready && !d.again && t == m.tab && !c.now.Same(d.disk) {
+			cmds = append(cmds, m.compareAgain())
+		}
 	}
 	return tea.Batch(cmds...)
 }
@@ -160,10 +163,14 @@ const saveKey = "Ctrl+S"
 
 // takeFile replaces the text of t with what is on the disk, as one undo step.
 func (m *Model) takeFile(t *tab, file *fileio.File) tea.Cmd {
+	onlyRead := t.listed && t.ed.Version() == t.listedVer
 	t.ed.SetText(file.Text)
 	t.ed.MarkSaved(t.ed.Version())
 	file.Text = ""
 	file.Path = t.file.Path
+	if onlyRead { // otherwise undo still holds text of the user
+		t.listedVer = t.ed.Version()
+	}
 	t.file, t.looked = file, file.Disk
 	t.gone, t.conflict, t.taken, t.restored = false, false, false, false
 	if t == m.tab {
@@ -178,12 +185,15 @@ func (m *Model) takeFile(t *tab, file *fileio.File) tea.Cmd {
 
 // askConflict lets the user choose between two versions of the current file.
 func (m *Model) askConflict() tea.Cmd {
-	m.dialog = dialogConflict
+	m.dialog, m.asked = dialogConflict, m.seen
 	m.question++
 	return nil
 }
 
 func (m *Model) conflictKey(s string, held bool) tea.Cmd {
+	if s == "esc" && held {
+		return nil // it was for the page with the differences
+	}
 	if s == "esc" {
 		m.giveUp()
 		return nil
@@ -193,8 +203,13 @@ func (m *Model) conflictKey(s string, held bool) tea.Cmd {
 	}
 	switch s {
 	case "o", "O":
+		if !m.asked.Same(m.seen) {
+			m.asked = m.seen
+			return m.say("The file has changed once more; V shows it", true)
+		}
 		m.dialog = dialogNone
-		cmd := m.write(m.tab, m.file.Path, m.seen)
+		// Not a version that came after the question: nobody was asked about it.
+		cmd := m.write(m.tab, m.file.Path, m.asked)
 		if m.then != (after{}) {
 			cmd = tea.Batch(cmd, m.wait())
 		}
@@ -213,6 +228,8 @@ func (m *Model) conflictKey(s string, held bool) tea.Cmd {
 		})
 	case "a", "A":
 		return m.askName("")
+	case "v", "V":
+		return m.showDiff(0)
 	}
 	return nil
 }
@@ -226,6 +243,9 @@ func (m *Model) reloaded(msg loadedMsg) tea.Cmd {
 	cmd := m.takeFile(msg.into, msg.file)
 	if m.then != (after{}) {
 		return tea.Batch(cmd, m.advance())
+	}
+	if m.mode == modePreview {
+		return tea.Batch(cmd, m.say("Reloaded. Ctrl+Z in Edit brings your version back", false))
 	}
 	return tea.Batch(cmd, m.say("Reloaded. Ctrl+Z brings your version back", false))
 }
@@ -268,6 +288,7 @@ func (m *Model) Protect(root string) {
 // Finish keeps a copy of every text that is still unsaved, unless the user
 // chose to discard it. It returns how many it kept.
 func (m *Model) Finish() (kept int) {
+	m.typeKept()
 	rec := m.rec.Take() // a backup may still be running
 	defer m.keepSession()
 	failed := false
@@ -425,6 +446,9 @@ func (m *Model) backed(msg backedMsg) tea.Cmd {
 }
 
 func (m *Model) recoverKey(s string, held bool) tea.Cmd {
+	if s == "esc" && held {
+		return nil // it was for the page with the differences
+	}
 	if s == "esc" {
 		m.dialog = dialogNone
 		return nil
@@ -438,6 +462,8 @@ func (m *Model) recoverKey(s string, held bool) tea.Cmd {
 		m.dialog = dialogNone
 		found := m.found
 		return func() tea.Msg { found.Delete(copies...); return nil }
+	case "v", "V":
+		return m.showDiff(0)
 	case "r", "R", "enter":
 		m.loading = true
 		m.loadID++
@@ -500,6 +526,13 @@ func (m *Model) restore(msg restoredMsg) tea.Cmd {
 		}
 		t.ed.SetText(r.text) // undo leads back to what is on the disk
 		t.restored = t.ed.Dirty()
+		if t.restored && t.mode == modePreview { // it is work in progress
+			if t == m.tab {
+				m.toggle(modeEdit)
+			} else {
+				t.mode = modeEdit
+			}
+		}
 		if t.ed.Dirty() && t.file.Exists && !t.file.Disk.Same(r.copy.Disk) {
 			// The file has changed since, so saving must ask.
 			t.conflict, t.seen, t.looked = true, t.file.Disk, t.file.Disk
@@ -520,7 +553,7 @@ func (m *Model) restore(msg restoredMsg) tea.Cmd {
 	if first != nil {
 		old := m.tab
 		m.choose(first)
-		if old != first && old.file.Path == "" && old.ed.Text() == "" && !old.ed.Dirty() {
+		if old != first && old.blank() {
 			m.remove(old)
 		}
 	}

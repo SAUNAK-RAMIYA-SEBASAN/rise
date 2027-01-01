@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 // renderWith cuts the text into parts of about target bytes.

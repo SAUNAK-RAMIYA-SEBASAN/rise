@@ -3,6 +3,7 @@ package platform
 import (
 	"os"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -30,4 +31,12 @@ func TestUseConsole(t *testing.T) {
 	if err != nil || h != windows.Handle(os.Stdin.Fd()) || windows.GetConsoleMode(h, &mode) != nil {
 		t.Errorf("handle %v, file %v: %v", h, os.Stdin.Fd(), err)
 	}
+}
+
+func TestKeyRepeat(t *testing.T) {
+	delay, every := KeyRepeat()
+	if delay < 250*time.Millisecond || delay > time.Second || every < 30*time.Millisecond || every > 400*time.Millisecond {
+		t.Errorf("held keys repeat after %v, every %v", delay, every)
+	}
+	t.Log(delay, every)
 }

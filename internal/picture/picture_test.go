@@ -77,10 +77,10 @@ func TestFormats(t *testing.T) {
 		"wrong name.jpeg": encoded(t, "png", sample(400, 200)),
 	})
 	for _, target := range []string{"a.png", "./b.jpg?raw=true", "sub/c%20d.GIF", `sub\c d.GIF`, "wrong%20name.jpeg"} {
-		if s.Get(target) != nil || !s.Need(target, false) {
+		if s.Get(target) != nil || !s.Need(target, false, 0) {
 			t.Fatal("known before it was loaded")
 		}
-		s.Load(target)
+		s.Load(target, 0)
 		p := s.Get(target)
 		if p.Problem != "" || p.Width != 400 || p.Height != 200 || p.Image.Rect != image.Rect(0, 0, 100, 50) {
 			t.Fatalf("%s: %+v", target, p)
@@ -88,7 +88,7 @@ func TestFormats(t *testing.T) {
 		if !near(p.Image.At(10, 25), red) || !near(p.Image.At(90, 25), blue) {
 			t.Errorf("%s: wrong colors", target)
 		}
-		if s.Need(target, true) {
+		if s.Need(target, true, 0) {
 			t.Errorf("%s is still needed", target)
 		}
 		if c, r := s.Cells(p, 80); c != 20 || r != 5 {
@@ -98,7 +98,7 @@ func TestFormats(t *testing.T) {
 			t.Errorf("%s takes %d×%d cells", target, c, r)
 		}
 	}
-	s.Load("w.webp")
+	s.Load("w.webp", 0)
 	if p := s.Get("w.webp"); p.Problem != "" || p.Width != 1 || p.Height != 1 {
 		t.Fatalf("webp: %+v", p)
 	}
@@ -134,17 +134,17 @@ func TestRefused(t *testing.T) {
 		"https://a.b/x.png": "", `\\server\share\x.png`: "", "//server/share/x.png": "", `\\.\pipe\x.png`: "",
 		"file://server/x.png": "", "data:image/png;base64,AAAA": "", "": "",
 	} {
-		s.Load(target)
+		s.Load(target, 0)
 		p := s.Get(target)
 		if p.Image != nil || p.Width != 0 || !strings.Contains(p.Problem, want) || (want == "") != (p.Problem == "") {
 			t.Errorf("%s: %+v, want %q", target, p, want)
 		}
-		if s.Need(target, true) {
+		if s.Need(target, true, 0) {
 			t.Errorf("%s would be loaded again and again", target)
 		}
 	}
 	s.Dir = ""
-	s.Load("good.png")
+	s.Load("good.png", 0)
 	if p := s.Get("good.png"); !strings.Contains(p.Problem, "save this file") {
 		t.Errorf("untitled: %+v", p)
 	}
@@ -162,7 +162,7 @@ func TestOrientation(t *testing.T) {
 			}
 			data := append([]byte{0xff, 0xd8, 0xff, 0xe1, 0, byte(len(exif) + 2)}, exif...)
 			s := source(t, map[string][]byte{"a.jpg": append(data, plain[2:]...)})
-			s.Load("a.jpg")
+			s.Load("a.jpg", 0)
 			p := s.Get("a.jpg")
 			if p.Image == nil || (turn >= 5) != (p.Height > p.Width) || (turn >= 5) != (p.Image.Rect.Dy() > p.Image.Rect.Dx()) {
 				t.Fatalf("%d %s: %+v", turn, order, p)
@@ -179,10 +179,10 @@ func TestSVG(t *testing.T) {
 	s := source(t, map[string][]byte{"a.SVG": []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><path fill="red" d="M0 0h200v200H0z"/><path fill="#00f" d="M200 0h200v200H200z"/></svg>`)})
 	for _, w := range []int{100, 300} {
 		s.Width, s.Height = w, w
-		if !s.Need("a.SVG", true) {
+		if !s.Need("a.SVG", true, 0) {
 			t.Fatal("not needed")
 		}
-		s.Load("a.SVG")
+		s.Load("a.SVG", 0)
 		p := s.Get("a.SVG")
 		if p.Problem != "" || p.Width != 400 || p.Height != 200 || p.Image.Rect != image.Rect(0, 0, w, w/2) {
 			t.Fatalf("%+v", p)
@@ -229,48 +229,48 @@ func TestBudgetAndChanges(t *testing.T) {
 	for i, n := range names {
 		s.NextFrame()
 		s.NextFrame()
-		s.Load(n)
+		s.Load(n, 0)
 		if p := s.Show(n); p.Image == nil || s.Store.bytes > budget {
 			t.Fatalf("%d: %d MB kept", i, s.Store.bytes>>20)
 		}
 	}
 	p := s.Get("a.png")
-	if p.Image != nil || p.Width != 1600 || !s.Need("a.png", true) || s.Need("a.png", false) {
+	if p.Image != nil || p.Width != 1600 || !s.Need("a.png", true, 0) || s.Need("a.png", false, 0) {
 		t.Fatalf("the oldest was not dropped properly: %+v", p)
 	}
 	s.NextFrame()
 	for _, n := range names { // all on one screen
-		s.Load(n)
+		s.Load(n, 0)
 		s.Show(n)
 	}
 	for _, n := range names {
-		if s.Need(n, true) {
+		if s.Need(n, true, 0) {
 			t.Fatal("pictures on one screen replace each other")
 		}
 	}
 
 	s = source(t, map[string][]byte{"a.png": encoded(t, "png", sample(20, 20))})
-	s.Load("a.png")
+	s.Load("a.png", 0)
 	before := s.Get("a.png")
 	s.Store.Recheck()
-	if !s.Need("a.png", true) {
+	if !s.Need("a.png", true, 0) {
 		t.Fatal("not checked again")
 	}
-	s.Load("a.png")
-	if s.Get("a.png") != before || s.Need("a.png", true) {
+	s.Load("a.png", 0)
+	if s.Get("a.png") != before || s.Need("a.png", true, 0) {
 		t.Fatal("loaded again without a change")
 	}
 	path := filepath.Join(s.Dir, "a.png")
 	os.WriteFile(path, encoded(t, "png", sample(30, 20)), 0o644)
 	os.Chtimes(path, time.Now(), time.Now().Add(time.Hour))
 	s.Store.Recheck()
-	s.Load("a.png")
+	s.Load("a.png", 0)
 	if s.Get("a.png").Width != 30 {
 		t.Fatal("the change was missed")
 	}
 	os.Remove(path)
 	s.Store.Recheck()
-	s.Load("a.png")
+	s.Load("a.png", 0)
 	if s.Get("a.png").Problem != "not found" {
 		t.Fatal("the removal was missed")
 	}
@@ -336,10 +336,10 @@ func TestCostlyJPEGs(t *testing.T) {
 func TestDamagedPictureIsReadOnce(t *testing.T) {
 	data := encoded(t, "png", sample(300, 300))
 	s := source(t, map[string][]byte{"a.png": data[:len(data)-60]})
-	s.Load("a.png")
+	s.Load("a.png", 0)
 	before := s.Get("a.png")
 	s.Store.Recheck()
-	s.Load("a.png")
+	s.Load("a.png", 0)
 	if before.Problem == "" || s.Get("a.png") != before {
 		t.Fatal("decoded again without a change")
 	}

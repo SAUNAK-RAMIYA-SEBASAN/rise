@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
 
-	"rise/internal/term"
-	"rise/internal/testspeed"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/testspeed"
 )
 
 func renderDoc(t testing.TB, src string, width int, c *Cache) *Document {
@@ -587,6 +588,64 @@ func TestWidthsMatchTerminal(t *testing.T) {
 					t.Errorf("width %d: %q measures %d, recorded %d", width, r.text(), got, r.w)
 				}
 			}
+		}
+	}
+}
+
+func TestInlineCode(t *testing.T) {
+	const src = "a `b  c` d\n\n# h `x`\n\n| `t` |\n|---|\n\n- [`l`](u)\n\nlone ` tick\n\nblank ` ` and ``a`b``\n"
+	for _, noColor := range []bool{false, true} {
+		d, err := Render(context.Background(), src, Options{Width: 60, Theme: term.NewTheme(), NoColor: noColor}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := dump(flat(d))
+		want := []string{"a b  c d", "h x", "lone ` tick", "blank ` ` and a`b", "l (u)"}
+		if noColor {
+			want = []string{"a `b  c` d", "h `x`", "`t`", "lone ` tick", "blank ` ` and `a`b`", "`l` (u)"}
+		}
+		for _, w := range want {
+			if !strings.Contains(got, w) {
+				t.Errorf("no color %v: %q is missing in\n%s", noColor, w, got)
+			}
+		}
+	}
+}
+
+func TestColored(t *testing.T) {
+	th := term.NewTheme()
+	src := "# A\n\n#### B\n\n`x` ~~old~~ \x1b[31m \x9b31m\x07 [l](u)\n\n```go\nfunc main() {}\n```\n\n- [ ] task\n"
+	got := Colored(src, 60, th, true)
+	for _, want := range []string{"\x1b[3;32mx\x1b[m", "␛[31m", "[ ]"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is missing in\n%q", want, got)
+		}
+	}
+	if strings.Contains(got, "~~") || strings.Contains(got, "[copy]") {
+		t.Errorf("not as it should be: %q", got)
+	}
+	// Only the styles of the theme may bring escape codes.
+	if s := ansi.Strip(got); strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 && r != '\n' || r >= 0x7f && r < 0xa0 }) {
+		t.Errorf("control characters are left in %q", s)
+	}
+	for _, code := range regexp.MustCompile("\x1b.[0-9;:?]*.").FindAllString(got, -1) {
+		if !regexp.MustCompile("^\x1b\\[[0-9;]*m$").MatchString(code) || strings.Contains(code, "8;") {
+			t.Errorf("escape code %q", code)
+		}
+	}
+	if strings.Contains(Plain(src, 60), "\x1b") {
+		t.Error("escape codes in plain text")
+	}
+}
+
+// Code must look different from emphasis wherever it stands.
+func TestCodeLook(t *testing.T) {
+	th := term.NewTheme()
+	for _, c := range [][2]string{
+		{"[`x`](u)", "[*x*](u)"}, {"`x`", "*x*"}, {"# `x`", "# *x*"}, {"**`x`**", "***x***"}, {"==`x`==", "==*x*=="}, {"~~`x`~~", "~~*x*~~"},
+	} {
+		if a, b := Colored(c[0], 80, th, true), Colored(c[1], 80, th, true); a == b {
+			t.Errorf("%s and %s look the same: %q", c[0], c[1], a)
 		}
 	}
 }

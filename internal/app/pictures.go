@@ -6,7 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"rise/internal/picture"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/picture"
 )
 
 // pictureMsg says that a picture was loaded, or turned out not to be one.

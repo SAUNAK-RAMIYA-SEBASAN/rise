@@ -187,6 +187,7 @@ type Theme struct {
 	Math, Rule, ScrollTrack, ScrollGrip lipgloss.Style
 	LineNumber, LineNumberCurrent       lipgloss.Style
 	Match                               lipgloss.Style // a search result that is not selected
+	Removed, Added                      lipgloss.Style // lines of a comparison; each also has a sign
 	// Source code inside code blocks. Anything else uses Code.
 	Keyword, String, Comment, Number, Function, Type lipgloss.Style
 }
@@ -219,6 +220,8 @@ func NewTheme() Theme {
 		LineNumber:        s().Faint(true),
 		LineNumberCurrent: s().Bold(true),
 		Match:             s().Foreground(lipgloss.Yellow).Underline(true),
+		Removed:           s().Foreground(lipgloss.Red),
+		Added:             s().Foreground(lipgloss.Green),
 
 		Keyword:  s().Foreground(lipgloss.Magenta),
 		String:   s().Foreground(lipgloss.Yellow),

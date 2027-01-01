@@ -13,8 +13,8 @@ import (
 	east "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/util"
 
-	"rise/internal/picture"
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/picture"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 const (
@@ -172,6 +172,7 @@ type Document struct {
 	full      int // cells available to tables and code
 	width     int // cells available to text
 	plain     bool
+	noColor   bool
 	highlight bool
 	pictures  *picture.Source
 	sections  []section
@@ -211,7 +212,7 @@ func render(ctx context.Context, src string, opt Options, cache *Cache, target i
 		ix = buildIndex(ctx, src, target)
 		cache.put(ix)
 	}
-	d := &Document{theme: opt.Theme, ix: ix, full: max(opt.Width, 1), plain: emit != nil, highlight: opt.Highlight, pictures: opt.Pictures}
+	d := &Document{theme: opt.Theme, ix: ix, full: max(opt.Width, 1), plain: emit != nil, noColor: opt.NoColor, highlight: opt.Highlight, pictures: opt.Pictures}
 	d.width = d.full
 	if !d.plain {
 		text := opt.MaxText
@@ -225,7 +226,7 @@ func render(ctx context.Context, src string, opt Options, cache *Cache, target i
 }
 
 func (d *Document) layout(ctx context.Context, limit int) *layout {
-	return &layout{ctx: ctx, full: d.full, width: d.width, plain: d.plain, color: d.highlight,
+	return &layout{ctx: ctx, full: d.full, width: d.width, plain: d.plain, marks: d.plain && d.noColor, ticks: d.noColor, color: d.highlight,
 		min: max(1, min(16, d.width/2)), limit: limit}
 }
 
@@ -765,19 +766,46 @@ func (s *search) end() bool {
 // Plain renders src as text without escape codes or centering, for --print.
 // Lines end in \n except the last. A width of 0 or less means 80.
 func Plain(src string, width int) string {
-	if width <= 0 {
-		width = 80
+	return printed(src, Options{Width: width, NoColor: true}, func(_ *placed, r *row, _ int) string {
+		return strings.TrimRight(r.text(), " ")
+	})
+}
+
+// Colored is Plain with the styles of the theme, and thus with escape codes.
+func Colored(src string, width int, theme term.Theme, highlight bool) string {
+	colors := palette{theme: theme}
+	var code painter
+	return printed(src, Options{Width: width, Theme: theme, Highlight: highlight}, func(b *placed, r *row, y int) string {
+		if y == 0 || r.code > 0 && b.rows[max(y-b.top-1, 0)].code != r.code {
+			code.blocks, code.spans = nil, 0 // it is never drawn again
+			code.begin()
+		}
+		var in []span
+		if r.code > 0 {
+			in = code.code(place{0, y}, b, r)
+		}
+		var out strings.Builder
+		for _, s := range colors.spans(r, in) {
+			out.WriteString(colors.draw(s))
+		}
+		return out.String()
+	})
+}
+
+func printed(src string, opt Options, draw func(b *placed, r *row, y int) string) string {
+	if opt.Width <= 0 {
+		opt.Width = 80
 	}
 	var b strings.Builder
 	first := true
-	_, err := render(context.Background(), src, Options{Width: width}, nil, partTarget, func(l *laid) {
+	_, err := render(context.Background(), src, opt, nil, partTarget, func(l *laid) {
 		for y := range l.rows {
 			if !first {
 				b.WriteByte('\n')
 			}
 			first = false
-			if _, r := l.row(y); r != nil {
-				b.WriteString(strings.TrimRight(r.text(), " "))
+			if in, r := l.row(y); r != nil {
+				b.WriteString(draw(in, r, y))
 			}
 		}
 	})

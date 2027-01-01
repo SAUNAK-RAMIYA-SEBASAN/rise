@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"rise/internal/term"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
 )
 
 const (

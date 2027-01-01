@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"rise/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
 )
 
 // budget is how much memory the pictures that are kept may take together.
@@ -89,8 +89,8 @@ func (s *Source) NextFrame() {
 
 // Need reports whether Load would bring something new. What is not visible
 // only counts while there is room, or pictures would replace each other
-// forever.
-func (s *Source) Need(target string, visible bool) bool {
+// forever. cells is how wide it is shown, or 0 for as wide as possible.
+func (s *Source) Need(target string, visible bool, cells int) bool {
 	s.Store.mu.Lock()
 	defer s.Store.mu.Unlock()
 	e := s.Store.entries[key{s.Dir, target}]
@@ -103,7 +103,7 @@ func (s *Source) Need(target string, visible bool) bool {
 		return visible || s.Store.bytes < budget/2
 	}
 	small := e.Image.Rect.Dx() < e.Width || e.Image.Rect.Dy() < e.Height
-	return visible && small && (s.Width > e.boxW+e.boxW/8 || s.Height > e.boxH+e.boxH/8)
+	return visible && small && (s.width(cells) > e.boxW+e.boxW/8 || s.Height > e.boxH+e.boxH/8)
 }
 
 // Recheck makes visible pictures load again if their files have changed.
@@ -115,13 +115,22 @@ func (s *Store) Recheck() {
 	}
 }
 
+// width returns the width in pixels to load a picture for. Small ones in a table
+// would take far too much memory in full size.
+func (s *Source) width(cells int) int {
+	if cells <= 0 {
+		return s.Width
+	}
+	return min(cells*max(s.CellWidth, 1), s.Width)
+}
+
 // Load reads the picture of a target. It blocks, so call it in the background.
-func (s *Source) Load(target string) {
+func (s *Source) Load(target string, cells int) {
 	st := s.Store
 	st.decoding.Lock()
 	defer st.decoding.Unlock()
 	k := key{s.Dir, target}
-	next := &entry{boxW: max(s.Width, 1), boxH: max(s.Height, 1)}
+	next := &entry{boxW: max(s.width(cells), 1), boxH: max(s.Height, 1)}
 	path, problem := s.resolve(target)
 	next.Problem = problem
 	if platform.MediaKind(target) != "" {

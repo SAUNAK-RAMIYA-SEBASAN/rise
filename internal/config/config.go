@@ -12,7 +12,7 @@ import (
 	"slices"
 	"sync"
 
-	"rise/internal/platform"
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
 )
 
 // MaxRecent is how many recent files are remembered.

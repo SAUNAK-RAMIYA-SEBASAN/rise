@@ -57,13 +57,18 @@ func escape(s string) string {
 	return b.String()
 }
 
-// IsTextName reports whether a file name looks like Markdown or plain text.
-func IsTextName(name string) bool {
+// IsMarkdownName reports whether a file name looks like Markdown.
+func IsMarkdownName(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".md", ".markdown", ".mdown", ".mkd", ".txt":
+	case ".md", ".markdown", ".mdown", ".mkd":
 		return true
 	}
 	return false
+}
+
+// IsTextName reports whether a file name looks like Markdown or plain text.
+func IsTextName(name string) bool {
+	return IsMarkdownName(name) || strings.EqualFold(filepath.Ext(name), ".txt")
 }
 
 // IsImageName reports whether a file name looks like an image rise can show.
