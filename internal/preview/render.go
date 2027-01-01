@@ -19,6 +19,7 @@ import (
 	east "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/text"
 
+	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/mermaid"
 	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/picture"
 	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/platform"
 	"github.com/SAUNAK-RAMIYA-SEBASAN/rise/v2/internal/term"
@@ -133,6 +134,7 @@ type layout struct {
 	digits int // width of the numbers of the next list, if known
 
 	base   int             // line where the current top-level block starts
+	first  int             // line of the file where src starts
 	start  int             // where src starts in the file
 	links  []link          // in the current top-level block
 	langs  []string        // see block
@@ -147,6 +149,7 @@ type layout struct {
 	need        int // like peak, for gathering text
 	from, until int // the budget that gathering started at and may reach
 	short       bool
+	drawn       int // work spent on diagrams in the current section
 	hung        int // spans that containers will put before each row
 }
 
@@ -287,7 +290,24 @@ func (r *layout) block(n ast.Node, width, depth int) []row {
 		s := plainSpan(r.rule, sRule)
 		return []row{{spans: []span{s}, w: s.w, line: line, num: true}}
 	case *ast.FencedCodeBlock:
-		return r.code(n.Lines(), string(n.Language(r.src)), width, line, n.Lines().Len() > 0 && !r.plain)
+		why := ""
+		if strings.EqualFold(string(n.Language(r.src)), "mermaid") {
+			var rows []row
+			if rows, why = r.diagram(n.Lines(), width, line); why == "" {
+				return rows
+			}
+		}
+		rows := r.code(n.Lines(), string(n.Language(r.src)), width, line, n.Lines().Len() > 0 && !r.plain)
+		if why != "" && !r.spent() {
+			note, cl := safeText("Not drawn: " + why)
+			more := r.wrapRuns([]run{{text: note, clusters: cl, sty: sMuted, line: line}}, width)
+			for i := range more {
+				more[i].num = false
+				more[i].line = rows[len(rows)-1].line
+			}
+			rows = append(rows, more...)
+		}
+		return rows
 	case *ast.CodeBlock:
 		return r.code(n.Lines(), "", width, line, false)
 	case *ast.HTMLBlock:
@@ -400,6 +420,48 @@ func (r *layout) verbatim(lines *text.Segments, width int, sty style) []row {
 func lineText(b []byte) string {
 	b = bytes.TrimSuffix(b, []byte("\n"))
 	return string(bytes.TrimSuffix(b, []byte("\r")))
+}
+
+// maxDiagrams is how much work the diagrams of one section may take. All of
+// them are laid out at once.
+const maxDiagrams = 3 * mermaid.MaxWork
+
+// diagram draws a Mermaid diagram, or says why it is shown as its source.
+func (r *layout) diagram(lines *text.Segments, width int, line int32) (out []row, why string) {
+	left := maxDiagrams - r.drawn
+	if left <= 0 {
+		return nil, "there are too many large diagrams in this part"
+	}
+	pic, err := mermaid.Draw(string(lines.Value(r.src)), width, &left)
+	r.drawn = maxDiagrams - left
+	if err != nil {
+		why = err.Error()
+		if e, ok := err.(*mermaid.Error); ok && e.Line >= 0 && e.Line < lines.Len() {
+			why += fmt.Sprintf(" (line %d)", r.first+r.base+int(r.lineAt(lines.At(e.Line).Start))+1)
+		}
+		return nil, why
+	}
+	for i, spans := range pic {
+		if r.spent() {
+			break
+		}
+		r.chargeRow()
+		o := row{line: line, num: i == 0}
+		for _, s := range spans {
+			r.charge(spanCost + len(s.Text))
+			sty := style(0)
+			switch s.Kind {
+			case mermaid.Line:
+				sty = sMuted
+			case mermaid.Title:
+				sty = sStrong
+			}
+			o.spans = append(o.spans, span{text: s.Text, w: int32(s.Width), sty: sty})
+			o.w += int32(s.Width)
+		}
+		out = append(out, o)
+	}
+	return out, ""
 }
 
 // code draws a frame open on the right, so that code is recognizable without

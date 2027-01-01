@@ -325,6 +325,7 @@ func (d *Document) notes(r *layout, g *guard) []placed {
 		r.src, r.start = ix.body[s.start:s.end:s.end], ix.offset(s.start)
 		r.lines = newLineIndex(r.src)
 		from := ix.lineAt(int(s.start))
+		r.first = from
 		for c := g.noteList.FirstChild(); c != nil; c = c.NextSibling() {
 			f := c.(*east.Footnote)
 			i, ok := ix.noteOf[string(f.Ref)]
@@ -369,6 +370,7 @@ func (d *Document) fill(r *layout, g *guard, s *section) *laid {
 	root := ix.parse(g, s.start, s.end)
 	r.src, r.start = ix.body[s.start:s.end:s.end], ix.offset(s.start)
 	r.lines = newLineIndex(r.src)
+	r.first, r.drawn = int(s.from), 0
 	info := s.list // for the first list
 	at := 0        // start of the current block's first line
 	for n := root.FirstChild(); n != nil && !r.stopped(); n = n.NextSibling() {

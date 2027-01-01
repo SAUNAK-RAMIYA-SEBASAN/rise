@@ -117,7 +117,7 @@ func TestPlain(t *testing.T) {
 			lines("╭─ go", "│ if a {", "│     b  \"c\" -- $x$ ==y==", "│ }", "╰─")},
 		{"indented code", "    a\n\n    b", 40, lines("╭─", "│ a", "│", "│ b", "╰─")},
 		{"unclosed fence", "```\na", 40, lines("╭─", "│ a", "╰─")},
-		{"mermaid", "```mermaid\ngraph TD\n```", 40, lines("╭─ mermaid", "│ graph TD", "╰─")},
+		{"mermaid", "```mermaid\ngraph TD\n```", 40, lines("╭─ mermaid", "│ graph TD", "╰─", "Not drawn: it is empty")},
 		{"long code line", "```\nabcdefghijklmnopqrstu\n```", 12,
 			lines("╭─", "│ abcdefghij", "┊ klmnopqrst", "┊ u", "╰─")},
 		{"rule", "***", 5, "─────"},
@@ -534,6 +534,9 @@ func TestHostileSpeed(t *testing.T) {
 		"combining accents":   "a" + fill("\u0301"),
 		"joiners":             fill("👩\u200d"),
 		"invalid":             fill("\xff\xc3 "),
+		"diagrams":            fill("```mermaid\ngraph TD\na-->b & c & d\n```\n"),
+		"diagrams in a list":  "- x\n" + fill("  ```mermaid\n  graph LR\n"+strings.Repeat("  a-->a\n", 300)+"  ```\n"),
+		"one diagram":         "```mermaid\n" + fill("a-->b\n") + "```\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
