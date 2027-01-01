@@ -17,12 +17,14 @@
 | Edit | Preview |
 | --- | --- |
 | ![Markdown source with colors and line numbers](assets/edit.png) | ![The same file as a finished page, with a table, code and a formula](assets/preview.png) |
+| **Mermaid as you write it** | **Mermaid as rise draws it** |
+| ![The source of a flowchart and a sequence diagram](assets/mermaid-edit.png) | ![The same two diagrams, drawn with boxes and arrows](assets/mermaid-preview.png) |
 | **Pictures and media** | **Every command, searchable** |
 | ![A picture, a video line and an audio line in Preview](assets/media.png) | ![The command list](assets/commands.png) |
 | **Your files, newest first** | **What another program changed** |
 | ![The list of Markdown files in a folder](assets/files.png) | ![The differences between the file on disk and the open text](assets/diff.png) |
 
-[Features](#features) · [Install](#install) · [Use](#use) · [Tech stack](#tech-stack) · [Known limits](#known-limits) · [Planned](#planned) · [Full guide](docs/GUIDE.md)
+[Features](#features) · [Install](#install) · [Use](#use) · [Tech stack](#tech-stack) · [Known limits](#known-limits) · [Full guide](docs/GUIDE.md)
 
 ## Features
 
@@ -149,10 +151,6 @@ rise --help              show all options
 - **The file list** stops after 5,000 files, 12 folders deep, or 5 seconds, and says so. It leaves out hidden folders, `node_modules` and links.
 
 </details>
-
-## Planned
-
-Nothing is promised. Ideas: groups in Mermaid flowcharts, and GIFs that move.
 
 ## License
 
