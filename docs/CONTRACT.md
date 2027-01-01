@@ -190,7 +190,7 @@ func Headings(ctx context.Context, src string) ([]Heading, error) // same headin
 //	Highlight bool // color code blocks
 ```
 
-- Code blocks use `github.com/alecthomas/chroma/v2` lexers only, mapped to the theme styles. No chroma styles, formatters or language guessing: a missing or unknown language stays in one color. Mermaid stays plain.
+- Code blocks use `github.com/alecthomas/chroma/v2` lexers only, mapped to the theme styles. No chroma styles, formatters or language guessing: a missing or unknown language stays in one color. Mermaid is drawn by `mermaid.Draw(src, width, work) ([][]Span, error)`, which has no Bubble Tea in it; what it refuses stays plain, with the reason below.
 - Color only blocks near the screen, load lexers only when needed, and leave blocks over 64 KB, or that take over 50 ms, in one color. The text shown must be the same with and without color. Token text still goes through the sanitizer.
 
 **preview, after review:** looking for the next link may take many key presses' worth of time, so `Update` works for about 10 ms and then returns a command that delivers a `preview.SeekMsg`. The app passes that message to the current tab's `Update`. A `SeekMsg` for another `Preview` or document, or one that arrives after any later key, click or `SetDocument`, does nothing.

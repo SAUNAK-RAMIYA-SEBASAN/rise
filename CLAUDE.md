@@ -8,7 +8,7 @@ A terminal Markdown editor and preview, written in Go. One full-width view at a 
 - `.agents/HANDOFF.md`: where things stand and what comes next (loaded below). Only on the main computer, not on GitHub.
 - `docs/ERRORS.md`: past mistakes and the rules that prevent them (loaded below).
 
-**Status:** waves 1 to 5 (steps 1 to 7) are finished and v1.0.1 is released. The small update is built and reviewed, and step 8 (drawn Mermaid) follows once the user agrees to its plan; both are released as v2.0.0; `.agents/HANDOFF.md` has the details. The lead updates this line and `.agents/HANDOFF.md` when a wave or a release is finished.
+**Status:** waves 1 to 5 (steps 1 to 7) are finished and v1.0.1 is released. The small update is finished, and so is step 8 (drawn Mermaid); both are released together as v2.0.0, after a security check; `.agents/HANDOFF.md` has the details. The lead updates this line and `.agents/HANDOFF.md` when a wave or a release is finished.
 
 @.agents/HANDOFF.md
 @docs/ERRORS.md

@@ -42,7 +42,7 @@
 - Preview from a pipe (`cat x.md | rise`), jump to heading, click a task checkbox in Preview, table auto-align, copy a code block, restore last tabs and cursor positions.
 
 ## Feature adds (after the first release)
-- **Mermaid:** simple flowcharts and sequence diagrams drawn with box characters. Until then, diagrams show as highlighted source.
+- **Mermaid** (v2): simple flowcharts and sequence diagrams drawn with box characters. See "Decisions".
 
 ## Build order
 Step 1 is groundwork; from step 2 on, each step ends with a usable app. The next step starts only when the current one's checks pass.
@@ -56,7 +56,7 @@ Step 1 is groundwork; from step 2 on, each step ends with a usable app. The next
    - Top toggle, status bar, keymap help, unsaved-changes prompt, terminal colors and `NO_COLOR`.
 3. **Preview**
    - Headings, lists, quotes, code, tables, task lists, strikethrough, autolinks, footnotes, definition lists, frontmatter, marked text, curly quotes and dashes.
-   - Sub/superscript, inline math, HTML as text, highlighted Mermaid source, alt text for images.
+   - Sub/superscript, inline math, HTML as text, Mermaid as its source in one color (drawn since v2), alt text for images.
    - Safe links, block cache, same place kept on toggle, reading view, `--print`.
 4. **Daily editing**
    - Syntax highlighting, list continuation, find/replace, tabs with separate undo.
@@ -69,7 +69,7 @@ Step 1 is groundwork; from step 2 on, each step ends with a usable app. The next
    - Pipe input, clickable task checkboxes, table auto-align, copy code block, restore last session.
    - Local video and audio: one line with name, kind and size, opened in your own player by a click or a key.
    - Dropped file paths, Explorer "Open with", README, and builds for Windows, macOS and Linux.
-8. **After release:** the "Feature adds" section (drawn Mermaid).
+8. **After release:** the "Feature adds" section (drawn Mermaid), built by the lead in `internal/mermaid` and attacked by a reviewer.
 
 **Checks at every step**
 - Automated tests for that step's features, plus all earlier tests.
@@ -90,6 +90,7 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 ## Known limits
 - **Pictures:** only images on a line of their own or in a table cell become pictures, at most 50 in one table. Images inside a sentence, a footnote or a block larger than 16 KB show their text. So do HTML `<img>` tags and absolute paths. Animated GIFs show the first frame.
 - **SVG:** embedded pictures and HTML, patterns, arrow heads made with markers, text along a line and letters outside the built-in fonts are not drawn. Such a file shows its text and the reason. Shadows and other filters are left out. Text uses the built-in Go fonts, so it looks a little different than in a browser.
+- **Mermaid:** groups (`subgraph`), rare box shapes, `box`, `create` and `destroy` in sequence diagrams, and all other types such as pie or gantt show their source. So do charts with over 150 boxes or 300 lines, very dense ones that would take too long, and the few whose lines would get tangled. Circles and stadiums look like rounded boxes. A drawn diagram has no `[copy]`; its source is in Edit.
 - **Coarse pictures:** terminals without image support get colored blocks. With `NO_COLOR` those would show nothing, so the text is shown.
 - **Block math** that is wider than the window falls back to one line, or to its source.
 - **A crash can lose the last few seconds:** usually about 2, at most about 10 while typing without a pause, and 30 in files over 1 MB. Closing the terminal window normally loses nothing.
@@ -132,6 +133,13 @@ Agents run side by side in herdr, following `docs/CONTRACT.md` (file ownership, 
 - **Start without a file** (v2): a list of the Markdown files in the folder and the folders in it, like Glow, newest first. A file opens in Preview (an empty one in Edit), and `Esc` goes back; from Edit only while nothing has been typed. It replaces reopening the last tabs by itself. Only this list is limited to Markdown; any text file named on the command line opens. Links and junctions are not followed, so the search stays inside the folder. A file that was only read from the list does not stay as a tab.
 - **Reopening tabs:** `T` in the file list opens the tabs of the window that was closed last, with their places. The start waits at most 2 seconds for them. A file that cannot be opened is mentioned once and tried again at the next 5 starts, since its drive may only be unplugged. `restore_tabs` turns it off. Files named on the command line are opened alone.
 - **First view** (v2): an existing Markdown file with text opens in Preview, wherever it is opened from, since most files are opened to be read. New, empty and other text files open in Edit, and so does text restored after a crash. Once the reader has scrolled, `Ctrl+E` moves the cursor along if it would be off the screen, since typing would otherwise go to the start of the file. Tabs of the last time keep their view.
+- **Mermaid** (v2, step 8, plan agreed on 2027-01-01): `internal/mermaid` draws flowcharts in all four directions (boxes, rounded boxes, decisions, cylinders, labels, dotted and thick arrows, loops back) and sequence diagrams (arrows, notes, active people, `loop`, `alt`, `opt`, `par`, `critical`, `break`, numbers).
+  - All or nothing: whatever is not known for sure shows the source and "Not drawn: ..." with the reason.
+  - A left-to-right chart that is too wide is tried from top to bottom. Texts are wrapped before that.
+  - Checked against the grammar of Mermaid 11.12. Differences on purpose: `*` and `_` are marks only in texts within `` "`...`" ``, as its documentation says (Mermaid takes them from all texts of boxes and lines, so `__init__` would lose its signs); a `#` inside a message is shown (Mermaid cuts the text there, which loses "issue #5"), and a line that starts with `x--` or `o--` is refused, since Mermaid reads the letter as an arrow head and the writer most likely meant a box.
+  - Where two lines cross, the vertical one is drawn through and the other seems to pass below it. `┼` means that lines are joined, except at the edge of a frame such as `loop` in a sequence diagram: it leads nowhere, and with gaps it looked broken to the user. Labels of frames and texts of messages stand beside the lifelines, so that these are not cut.
+  - Colors, links and scripts in a diagram are ignored. Size, number of parts and work are limited: `mermaid.MaxWork` for one diagram, and three times that for all diagrams in one section of Preview. Work is paid for before it is done.
+  - The tests read the finished picture, follow every line from box to box, and compare that with the source.
 - **Differences** (v2): `V` in the question about two versions, and in the one after a crash, shows them on a page of their own that can change nothing. The comparison is our own (`internal/textdiff`), with limits on time and memory. If the file changes meanwhile, it is compared again, and overwriting only ever hits the version the user was asked about. No merging.
 - **Code in a sentence** (v2) is green and italic in Preview, without backticks. They stay only where the look alone could not tell, such as code made of spaces or `NO_COLOR`.
 - **Pictures in tables** (v2) are drawn in their cells if every picture column gets at least 30 cells. Otherwise the cells hold numbers and the pictures follow below the table.

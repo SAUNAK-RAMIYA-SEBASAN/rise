@@ -16,6 +16,24 @@ Mistakes made on this project and the rule that prevents each one. Loaded into e
 
 ---
 
+## 2027-01-02: Right by the tests, but it looked broken
+- Happened: in a sequence diagram, the label of an `alt` frame cut through the lines of the people, so the arrows seemed to lead nowhere. The user found it, after the lead had seen the same picture and called it right.
+- Cause: the tests and the reviewer checked what a drawing means, and the lead looked only for that too.
+- Rule: when looking at a drawing, also ask whether somebody who has never seen it would take it for broken: cut lines, gaps, ends that touch nothing.
+- Guard: `TestTextsInSequences`, which now fails if a lifeline is cut
+
+## 2027-01-01: Tested the largest diagrams, not the slowest
+- Happened: a chart of 1.6 KB took over a second to refuse, and a jump to several of them 4.7 s. The reviewer found it, after the lead had called the slowest case 0.1 s.
+- Cause: the tests used the most boxes and lines, but the slow charts are smaller and denser, and are tried up to 24 times. The limit counted bytes of source, which says little about work.
+- Rule: limit the work itself, for all tries together and for everything done at once. Look for the slowest input by varying size and density, not only at the limits.
+- Guard: `TestLargest` in `internal/mermaid`, `TestManyDiagrams` in `internal/preview`
+
+## 2027-01-01: A check of the picture did not check everything in it
+- Happened: dotted and thick lines looked like ordinary ones from top to bottom, though 3,000 random charts were read back without an error.
+- Cause: the test compared where lines lead, but not their style, and nothing said what it leaves out.
+- Rule: when a test reads back a result, list everything the input can say, and compare each of them or write down what is missing.
+- Guard: `TestLinesLeadWhereTheyShould`, which now compares styles, shapes and texts too
+
 ## 2027-01-01: A time limit of one tick passed only on Windows
 - Happened: the Linux CI run failed with "the search never ends", though Windows and macOS passed.
 - Cause: the test gave each step 1 ns. The Windows clock often stands still that long, but on Linux the time was over before the step did anything.
